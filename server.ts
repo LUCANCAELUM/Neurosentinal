@@ -5,7 +5,8 @@ import bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
-import { ZodError, type ZodType } from 'zod';
+import { z, ZodError, type ZodType } from 'zod';
+import { deviceHub } from './src/devices.js';
 import { parseCsv, previewEeg, summariseEeg } from './src/eeg.js';
 import {
   GrantSchema,
@@ -161,7 +162,10 @@ app.use((req, res, next) => {
 
 app.use((req, _res, next) => {
   if (req.path.startsWith('/api/') && req.method !== 'GET' && req.method !== 'HEAD') {
-    if (req.get('X-NS') !== '1') {
+    const isDeviceWebhook =
+      (req.path === '/api/v1/devices/telemetry' || req.path === '/api/v1/devices/lora') &&
+      (Boolean(req.get('X-Device-Token')) || Boolean(req.get('Authorization')));
+    if (!isDeviceWebhook && req.get('X-NS') !== '1') {
       return next(new HttpError(403, 'Missing request header.'));
     }
   }
@@ -203,6 +207,104 @@ app.post('/api/v1/eeg/analyse', upload.single('file'), (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// Wearable device management & real-time telemetry ingestion (Bluetooth/LoRa/RF/Wi-Fi/Internet)
+const DeviceRegisterSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    transport: z.enum(['bluetooth', 'lora', 'radio', 'wifi', 'internet']),
+    frequency_mhz: z.number().min(1).max(6000).nullable().optional().default(null),
+    dev_eui: z.string().trim().max(64).nullable().optional().default(null),
+  })
+  .strict();
+
+app.get('/api/v1/devices', (_req, res) => {
+  return res.json({
+    devices: deviceHub.listDevices(),
+    packets: deviceHub.getRecentPackets(25),
+  });
+});
+
+app.post('/api/v1/devices', (req, res, next) => {
+  try {
+    const d = parseBody(DeviceRegisterSchema, req.body);
+    const dev = deviceHub.registerDevice({
+      name: d.name,
+      transport: d.transport,
+      frequencyMhz: d.frequency_mhz ?? null,
+      devEui: d.dev_eui ?? null,
+    });
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    return res.status(201).json({
+      device: dev,
+      webhook_url: `${baseUrl}/api/v1/devices/telemetry`,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/v1/devices/:id', (req, res, next) => {
+  try {
+    const ok = deviceHub.deleteDevice(req.params.id);
+    if (!ok) throw new HttpError(404, 'Device not found.');
+    return res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+function handleTelemetryIngest(req: Request, res: Response, next: NextFunction) {
+  try {
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new HttpError(400, 'Expected a JSON object.');
+    }
+    const rawBearer = req.get('Authorization')?.replace(/^Bearer\s+/i, '').trim();
+    const token = (req.get('X-Device-Token') || rawBearer || String(body.device_token || '')).trim();
+
+    let device = token ? deviceHub.findByToken(token) : undefined;
+    if (!device && body.device_id && req.get('X-NS') === '1') {
+      device = deviceHub.findById(String(body.device_id));
+    }
+
+    if (token && !device) {
+      throw new HttpError(401, 'Invalid device ingest token.');
+    }
+    if (!device && req.get('X-NS') !== '1') {
+      throw new HttpError(401, 'Missing X-Device-Token or Authorization Bearer token.');
+    }
+
+    const packet = deviceHub.ingestTelemetry(
+      device ?? null,
+      body as Record<string, unknown>,
+      req.get('X-NS') === '1' && body.source === 'browser_hardware' ? 'browser_hardware' : 'http_webhook',
+    );
+    return res.status(201).json({ packet });
+  } catch (err) {
+    next(err);
+  }
+}
+
+app.post('/api/v1/devices/telemetry', handleTelemetryIngest);
+app.post('/api/v1/devices/lora', handleTelemetryIngest);
+
+app.get('/api/v1/devices/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: init\ndata: ${JSON.stringify({ devices: deviceHub.listDevices(), packets: deviceHub.getRecentPackets(20) })}\n\n`);
+  deviceHub.addSseClient(res);
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+    }
+  }, 25000);
+  req.on('close', () => clearInterval(keepAlive));
 });
 
 function startSession(req: Request, res: Response, userId: number, payload: unknown) {

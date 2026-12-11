@@ -20,6 +20,19 @@ import {
   writeBatch,
 } from './firebase.js';
 import { computePatternsAndDecisionSupport } from './analysis.js';
+import { trainAndPredictRisk, buildSampleMlDataset } from './ml.js';
+import {
+  hardwareSupport,
+  connectBleWearable,
+  disconnectBleWearable,
+  isBleConnected,
+  connectSerialRadioGateway,
+  disconnectSerialGateway,
+  isSerialConnected,
+  connectLanWebSocket,
+  disconnectLanWebSocket,
+  isLanWsConnected,
+} from './devices.js';
 
 const $app = document.getElementById('app');
 
@@ -37,6 +50,14 @@ let demo = null;
 let setupNeeded = false;
 let authReady = false;
 let signingIn = false;
+let mlPreviewSample = false;
+let wearableDevices = [];
+let wearablePackets = [];
+let latestDeviceSecret = null; // { device, webhook_url } shown once upon registration
+let bleLabel = null;
+let serialLabel = null;
+let lanWsStatus = 'disconnected';
+let autoLogWearableSos = false;
 
 const LOCAL_STATE_KEY = 'ns-local-diary-v1';
 
@@ -1078,6 +1099,24 @@ function homeView() {
           : h('p', { class: 'muted' }, 'No recent short sleep, missed doses, clusters, or auras logged.'),
         h('p', { class: 'muted' }, risk.disclaimer),
       ),
+    data.role !== 'caregiver' &&
+      (() => {
+        const ml = trainAndPredictRisk(data.records);
+        return card(
+          'ML 24h risk estimate',
+          ml.ready && ml.tier === 'Elevated' ? 'warn' : '',
+          ml.ready
+            ? [
+                h('div', { class: 'big' }, `${ml.probability_pct}% · ${ml.tier}`),
+                h('p', { class: 'muted' }, `Trained on ${ml.metrics.sample_windows} days (${ml.metrics.evaluation_type}${ml.metrics.roc_auc != null ? `, AUC ${ml.metrics.roc_auc}` : ''}).`),
+              ]
+            : [
+                h('div', { class: 'big' }, `${ml.requirements.total_days}/${ml.requirements.min_days} days`),
+                h('p', { class: 'muted' }, 'Needs 10+ days with ≥2 event days and ≥2 event-free days to train.'),
+              ],
+          h('button', { type: 'button', onclick: () => { tab = 'risk'; render(); } }, 'Open Risk ML dashboard'),
+        );
+      })(),
     card(
       'Recent events',
       'wide',
@@ -1280,6 +1319,581 @@ function patternsView() {
     ),
     card('All events', 'wide', h('ul', { class: 'list' }, of('seizure').map(eventItem))),
   ];
+}
+
+function drawRiskChart(canvas, timeline) {
+  if (!timeline.length) return;
+  const w = (canvas.width = Math.max(300, canvas.clientWidth) * devicePixelRatio);
+  const hPx = (canvas.height = 170 * devicePixelRatio);
+  canvas.style.height = '170px';
+  const c = canvas.getContext('2d');
+  const padL = 36 * devicePixelRatio;
+  const padR = 14 * devicePixelRatio;
+  const padT = 16 * devicePixelRatio;
+  const padB = 26 * devicePixelRatio;
+  const plotW = w - padL - padR;
+  const plotH = hPx - padT - padB;
+
+  c.clearRect(0, 0, w, hPx);
+  c.font = `${10 * devicePixelRatio}px system-ui`;
+
+  // Horizontal grid lines (0%, 50%, 100%)
+  for (const pct of [0, 50, 100]) {
+    const y = padT + plotH * (1 - pct / 100);
+    c.strokeStyle = 'rgba(255,255,255,0.12)';
+    c.beginPath();
+    c.moveTo(padL, y);
+    c.lineTo(w - padR, y);
+    c.stroke();
+    c.fillStyle = '#b4bdb8';
+    c.fillText(`${pct}%`, 4, y + 3 * devicePixelRatio);
+  }
+
+  const xAt = (i) => padL + (timeline.length === 1 ? plotW / 2 : (i / (timeline.length - 1)) * plotW);
+  const yAt = (pct) => padT + plotH * (1 - pct / 100);
+
+  // Mark actual seizure days
+  timeline.forEach((pt, i) => {
+    if (pt.had_seizure) {
+      const x = xAt(i);
+      c.strokeStyle = 'rgba(248, 113, 113, 0.75)';
+      c.lineWidth = 2 * devicePixelRatio;
+      c.beginPath();
+      c.moveTo(x, padT);
+      c.lineTo(x, padT + plotH);
+      c.stroke();
+    }
+  });
+
+  // Risk probability line
+  c.strokeStyle = '#6ee7b7';
+  c.lineWidth = 2.5 * devicePixelRatio;
+  c.beginPath();
+  timeline.forEach((pt, i) => {
+    const x = xAt(i);
+    const y = yAt(pt.probability_pct);
+    if (i === 0) c.moveTo(x, y);
+    else c.lineTo(x, y);
+  });
+  c.stroke();
+
+  // Points
+  timeline.forEach((pt, i) => {
+    const x = xAt(i);
+    const y = yAt(pt.probability_pct);
+    c.fillStyle = pt.had_seizure ? '#f87171' : '#6ee7b7';
+    c.beginPath();
+    c.arc(x, y, 3.5 * devicePixelRatio, 0, Math.PI * 2);
+    c.fill();
+  });
+
+  // X-axis first/last date labels
+  c.fillStyle = '#b4bdb8';
+  c.fillText(timeline[0].date, padL, hPx - 6);
+  if (timeline.length > 1) {
+    const lastLabel = timeline[timeline.length - 1].date;
+    c.fillText(lastLabel, w - padR - 64 * devicePixelRatio, hPx - 6);
+  }
+}
+
+function riskView() {
+  const sourceRecords = mlPreviewSample ? buildSampleMlDataset() : data.records;
+  const ml = trainAndPredictRisk(sourceRecords);
+  const raw = ml.current_raw;
+
+  const out = [
+    card(
+      'ML Seizure Risk Prediction Dashboard',
+      'wide warn',
+      h('p', {}, ml.disclaimer),
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: !mlPreviewSample ? 'primary' : '',
+            onclick: () => {
+              mlPreviewSample = false;
+              render();
+            },
+          },
+          `My logged diary (${data.records.length} records)`,
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: mlPreviewSample ? 'primary' : '',
+            onclick: () => {
+              mlPreviewSample = true;
+              render();
+            },
+          },
+          'Preview with synthetic 30-day sample',
+        ),
+      ),
+    ),
+  ];
+
+  if (!ml.ready) {
+    const req = ml.requirements;
+    out.push(
+      card(
+        'Training requirements (cold start)',
+        'wide',
+        h('p', {}, 'Not enough longitudinal history in the selected dataset to fit a personal logistic regression model yet.'),
+        h(
+          'div',
+          { class: 'kv' },
+          h('div', {}, h('strong', {}, 'Logged timeline'), h('div', { class: 'muted' }, `${req.total_days} / ${req.min_days} days`)),
+          h('div', {}, h('strong', {}, 'Event days'), h('div', { class: 'muted' }, `${req.positive_days} / ${req.min_positive_days} required`)),
+          h('div', {}, h('strong', {}, 'Event-free days'), h('div', { class: 'muted' }, `${req.negative_days} / ${req.min_negative_days} required`)),
+        ),
+        h('p', { class: 'muted' }, 'Keep logging sleep, medication doses, auras, and seizures — or click "Preview with synthetic 30-day sample" above to inspect the trained ML model.'),
+      ),
+    );
+    return out;
+  }
+
+  const canvas = h('canvas', { role: 'img', 'aria-label': '21-day predicted risk trajectory vs logged seizures' });
+  out.push(
+    card(
+      'Next 24-hour estimated risk',
+      ml.tier === 'Elevated' ? 'alert' : ml.tier === 'Moderate' ? 'warn' : 'ok',
+      h('div', { class: 'big' }, `${ml.probability_pct}% · ${ml.tier}`),
+      h('p', { class: 'muted' }, ml.model_info),
+      h(
+        'div',
+        { class: 'kv' },
+        h('div', {}, h('strong', {}, 'Latest sleep'), h('div', { class: 'muted' }, raw.sleepHours != null ? `${raw.sleepHours} h` : 'Not logged in last 36 h')),
+        h('div', {}, h('strong', {}, '7-day adherence'), h('div', { class: 'muted' }, raw.adherencePct7d != null ? `${raw.adherencePct7d}%` : 'No doses logged')),
+        h('div', {}, h('strong', {}, 'Missed dose (48 h)'), h('div', { class: 'muted' }, raw.missed48h ? 'Yes' : 'No')),
+        h('div', {}, h('strong', {}, 'Aura (24 h) / 7d events'), h('div', { class: 'muted' }, `${raw.aura24h ? 'Aura logged' : 'No aura'} · ${raw.seizures7d} events`)),
+      ),
+    ),
+    card(
+      'Model validation metrics',
+      '',
+      h(
+        'div',
+        { class: 'kv' },
+        h('div', {}, h('strong', {}, 'ROC-AUC'), h('div', { class: 'big' }, ml.metrics.roc_auc != null ? String(ml.metrics.roc_auc) : '–')),
+        h('div', {}, h('strong', {}, 'Brier score'), h('div', { class: 'big' }, String(ml.metrics.brier_score))),
+        h('div', {}, h('strong', {}, 'Balanced accuracy'), h('div', { class: 'big' }, `${ml.metrics.balanced_accuracy_pct}%`)),
+        h('div', {}, h('strong', {}, 'Windows'), h('div', { class: 'muted' }, `${ml.metrics.sample_windows} days (${ml.metrics.event_windows} event days)`)),
+      ),
+      h('p', { class: 'muted' }, `Validation: ${ml.metrics.evaluation_type}. Lower Brier score and higher ROC-AUC indicate better historical calibration.`),
+    ),
+    card(
+      'Feature contributions to today’s score',
+      'wide',
+      h('p', { class: 'muted' }, 'Positive log-odds push estimated 24h risk upward; negative values push it downward based on patterns learned from the history.'),
+      ml.contributions.map((c) =>
+        h(
+          'div',
+          { class: 'contrib' },
+          h('div', {}, h('strong', {}, c.label), h('div', { class: 'muted' }, `Learned weight: ${c.weight >= 0 ? '+' : ''}${c.weight}`)),
+          h('div', { class: c.contribution > 0 ? 'pos' : c.contribution < 0 ? 'neg' : 'muted' }, `${c.contribution > 0 ? '+' : ''}${c.contribution} log-odds`),
+        ),
+      ),
+    ),
+    card(
+      '21-day historical risk trajectory vs. logged seizures',
+      'wide dark',
+      h('p', { class: 'muted' }, 'Green line: daily model-estimated risk (%). Red vertical bars and dots: days where a seizure occurred.'),
+      canvas,
+    ),
+  );
+
+  requestAnimationFrame(() => canvas.isConnected && drawRiskChart(canvas, ml.timeline));
+  return out;
+}
+
+async function forwardHardwareTelemetry(payload) {
+  try {
+    const res = await fetch('/api/v1/devices/telemetry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-NS': '1' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const out = await res.json();
+      if (out.packet?.sos && autoLogWearableSos && data?.role === 'patient') {
+        await saveRecord('alert', { message: `Wearable SOS from ${out.packet.deviceName}` }, new Date());
+      }
+    }
+  } catch {
+    // Fallback to local packet list if offline
+    wearablePackets = [
+      {
+        id: makeId('pkt'),
+        deviceName: payload.device_name || 'Local hardware',
+        transport: payload.transport || 'bluetooth',
+        receivedAt: new Date().toISOString(),
+        heartRateBpm: payload.heart_rate_bpm ?? null,
+        spo2Pct: payload.spo2_pct ?? null,
+        accelG: payload.accel_g ?? null,
+        tempC: payload.temp_c ?? null,
+        rssiDbm: payload.rssi_dbm ?? null,
+        snrDb: payload.snr_db ?? null,
+        frequencyMhz: payload.frequency_mhz ?? null,
+        sos: Boolean(payload.sos),
+        anomalies: payload.sos ? ['Wearable SOS trigger activated'] : [],
+        rawSource: 'browser_hardware',
+      },
+      ...wearablePackets,
+    ].slice(0, 30);
+    if (tab === 'devices') render();
+  }
+}
+
+function devicesView() {
+  const hw = hardwareSupport();
+  const latestPkt = wearablePackets[0];
+  const activeAlerts = wearablePackets.filter((p) => p.anomalies?.length).slice(0, 3);
+
+  const out = [
+    card(
+      'Wearable medical device integration',
+      'wide warn',
+      h(
+        'p',
+        {},
+        'Connect physical medical wearables directly from your browser via Bluetooth (BLE GATT), USB Serial LoRa / sub-GHz RF receivers, local Wi-Fi WebSockets, or Internet / LoRaWAN HTTP webhooks. Physiological threshold flags are screening aids only — not a medical diagnosis.',
+      ),
+      h('label', { class: 'choice' },
+        h('input', {
+          type: 'checkbox',
+          checked: autoLogWearableSos,
+          onchange: (e) => {
+            autoLogWearableSos = e.target.checked;
+          },
+        }),
+        h('div', {}, h('strong', {}, 'Auto-post SOS alert to diary when a hardware SOS packet arrives')),
+      ),
+    ),
+  ];
+
+  for (const a of activeAlerts) {
+    out.push(
+      card(
+        `Wearable screening flag · ${a.deviceName} (${a.transport.toUpperCase()})`,
+        'wide alert',
+        h('p', {}, `${when(a.receivedAt)}: ${a.anomalies.join(' · ')}`),
+        data?.role === 'patient' &&
+          h('div', { class: 'row' },
+            h('button', {
+              type: 'button',
+              class: 'primary',
+              onclick: () =>
+                saveRecord(
+                  'seizure',
+                  {
+                    duration_seconds: null,
+                    awareness: 'unknown',
+                    description: `Logged from wearable screening flag (${a.transport}): ${a.anomalies.join(', ')}`,
+                  },
+                  new Date(a.receivedAt),
+                ),
+            }, 'Log event to diary'),
+            h('button', {
+              type: 'button',
+              class: 'sos',
+              onclick: () => saveRecord('alert', { message: `Wearable alert (${a.deviceName}): ${a.anomalies.join(', ')}` }, new Date()),
+            }, 'Post help alert'),
+          ),
+      ),
+    );
+  }
+
+  // 1. Bluetooth LE
+  out.push(
+    card(
+      'Bluetooth (BLE GATT)',
+      '',
+      h('p', { class: 'muted' }, hw.bluetooth
+        ? 'Supports standard BLE Heart Rate (0x180D) and Nordic UART wearable streams (HR, SpO2, Accel G, Temp).'
+        : 'Web Bluetooth is unavailable in this browser/iframe context (requires Chromium over HTTPS/localhost with Bluetooth enabled).'),
+      h('p', {}, 'Status: ', h('strong', {}, isBleConnected() ? `Connected (${bleLabel})` : 'Disconnected')),
+      h('div', { class: 'row' },
+        !isBleConnected()
+          ? h('button', {
+              type: 'button',
+              class: 'primary',
+              disabled: !hw.bluetooth,
+              onclick: async () => {
+                try {
+                  const res = await connectBleWearable(
+                    (pkt) => forwardHardwareTelemetry(pkt),
+                    () => {
+                      bleLabel = null;
+                      toast('Bluetooth wearable disconnected.');
+                      render();
+                    },
+                  );
+                  bleLabel = res.name;
+                  toast(`Connected to ${res.name}`);
+                  render();
+                } catch (err) {
+                  toast(err?.message || 'Bluetooth connection failed.');
+                }
+              },
+            }, 'Scan & connect BLE device')
+          : h('button', {
+              type: 'button',
+              onclick: () => {
+                disconnectBleWearable();
+                bleLabel = null;
+                render();
+              },
+            }, 'Disconnect BLE'),
+      ),
+    ),
+  );
+
+  // 2. LoRa & Radio Waves (Web Serial USB Gateway)
+  let serialBaud = '115200';
+  let serialKind = 'lora';
+  out.push(
+    card(
+      'LoRa & RF radio waves (USB gateway)',
+      '',
+      h('p', { class: 'muted' }, hw.serial
+        ? 'Connect a USB LoRa (433/868/915 MHz) or sub-GHz RF receiver dongle (Meshtastic, LoRa32, SX127x/SX1262) streaming JSON or key:value lines.'
+        : 'Web Serial is unavailable in this browser/iframe context. You can still receive LoRa/RF packets via the HTTP/LoRaWAN webhook below.'),
+      h('p', {}, 'Status: ', h('strong', {}, isSerialConnected() ? `Connected (${serialLabel})` : 'Disconnected')),
+      !isSerialConnected()
+        ? [
+            h('div', { class: 'row' },
+              h('select', { class: 'auto', 'aria-label': 'Radio protocol', onchange: (e) => { serialKind = e.target.value; } },
+                [['lora', 'LoRa (433/868/915 MHz)'], ['radio', 'Sub-GHz / RF Receiver']].map(([v, t]) => h('option', { value: v }, t)),
+              ),
+              h('select', { class: 'auto', 'aria-label': 'Baud rate', onchange: (e) => { serialBaud = e.target.value; } },
+                ['115200', '9600', '57600'].map((b) => h('option', { value: b }, `${b} baud`)),
+              ),
+            ),
+            h('div', { class: 'row', style: 'margin-top:8px' },
+              h('button', {
+                type: 'button',
+                class: 'primary',
+                disabled: !hw.serial,
+                onclick: async () => {
+                  try {
+                    const res = await connectSerialRadioGateway(
+                      serialBaud,
+                      serialKind,
+                      (pkt) => forwardHardwareTelemetry(pkt),
+                      () => {
+                        serialLabel = null;
+                        toast('Serial radio gateway disconnected.');
+                        render();
+                      },
+                    );
+                    serialLabel = `${serialKind.toUpperCase()} @ ${res.baudRate}`;
+                    toast(`Serial radio connected (${serialLabel})`);
+                    render();
+                  } catch (err) {
+                    toast(err?.message || 'Serial radio connection failed.');
+                  }
+                },
+              }, 'Connect USB LoRa / RF gateway'),
+            ),
+          ]
+        : h('button', {
+            type: 'button',
+            onclick: async () => {
+              await disconnectSerialGateway();
+              serialLabel = null;
+              render();
+            },
+          }, 'Disconnect USB radio'),
+    ),
+  );
+
+  // 3. Direct Local Wi-Fi WebSocket Wearable
+  out.push(
+    card(
+      'Local Wi-Fi WebSocket stream',
+      '',
+      h('p', { class: 'muted' }, 'Connect directly to an ESP32 or local companion wearable WebSocket on your Wi-Fi network (e.g., ws://192.168.1.42:81).'),
+      h('p', {}, 'Status: ', h('strong', {}, isLanWsConnected() ? 'Connected' : lanWsStatus)),
+      !isLanWsConnected()
+        ? form(
+            [field('WebSocket URL', 'wsUrl', { placeholder: 'ws://192.168.1.42:81', required: true })],
+            'Connect WebSocket',
+            (v) => {
+              try {
+                connectLanWebSocket(
+                  v.wsUrl,
+                  (pkt) => forwardHardwareTelemetry(pkt),
+                  (st) => {
+                    lanWsStatus = st;
+                    if (tab === 'devices') render();
+                  },
+                );
+              } catch (err) {
+                toast(err?.message || 'Could not open WebSocket.');
+              }
+            },
+          )
+        : h('button', {
+            type: 'button',
+            onclick: () => {
+              disconnectLanWebSocket();
+              lanWsStatus = 'disconnected';
+              render();
+            },
+          }, 'Disconnect WebSocket'),
+    ),
+  );
+
+  // 4. Wi-Fi / Internet / LoRaWAN HTTP Webhook Registration
+  out.push(
+    card(
+      'Register Wi-Fi, Internet, or LoRaWAN gateway device',
+      'wide',
+      h('p', { class: 'muted' }, 'Register a wearable or LoRaWAN/RF bridge (The Things Network, ChirpStack, ESP32, or mobile companion) to generate an authenticated HTTPS webhook endpoint.'),
+      form(
+        [
+          field('Device name', 'name', { placeholder: 'Wristband ESP32 / LoRa Node 1', required: true }),
+          select('Transport', 'transport', [
+            ['wifi', 'Wi-Fi (HTTP / MQTT bridge)'],
+            ['internet', 'Internet / Cellular / Cloud Webhook'],
+            ['lora', 'LoRa / LoRaWAN Gateway (TTN / ChirpStack)'],
+            ['radio', 'RF Radio Bridge (433 / 868 / 915 MHz)'],
+            ['bluetooth', 'Bluetooth Companion Relay'],
+          ]),
+          field('Radio frequency in MHz (optional, for LoRa/RF)', 'frequency_mhz', { type: 'number', step: '0.1', placeholder: '868.1' }),
+          field('Hardware ID / DevEUI (optional)', 'dev_eui', { placeholder: '70B3D57ED0050001' }),
+        ],
+        'Register device & generate token',
+        async (v, f) => {
+          const res = await fetch('/api/v1/devices', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-NS': '1' },
+            body: JSON.stringify({
+              name: v.name,
+              transport: v.transport,
+              frequency_mhz: v.frequency_mhz ? Number(v.frequency_mhz) : null,
+              dev_eui: v.dev_eui || null,
+            }),
+          });
+          const outJson = await res.json().catch(() => ({}));
+          if (!res.ok) return toast(outJson.error || 'Could not register device.');
+          latestDeviceSecret = outJson;
+          f.reset();
+          toast('Device registered. Save the ingest token shown below.');
+          render();
+        },
+      ),
+      latestDeviceSecret &&
+        card(
+          `Ingest credentials for ${latestDeviceSecret.device.name}`,
+          'ok',
+          h('p', {}, 'POST JSON packets (including TTN LoRaWAN uplink_message.decoded_payload) to:'),
+          h('pre', { class: 'pre' }, `${latestDeviceSecret.webhook_url}\nHeader: X-Device-Token: ${latestDeviceSecret.device.ingestToken}\nBody example: {"heart_rate_bpm":84,"spo2_pct":98,"accel_g":1.05,"rssi_dbm":-74,"snr_db":9.2,"sos":false}`),
+        ),
+      wearableDevices.length > 0 && [
+        h('h3', {}, 'Registered devices'),
+        h(
+          'ul',
+          { class: 'list' },
+          wearableDevices.map((d) =>
+            h(
+              'li',
+              {},
+              h('div', { class: 'row spread' },
+                h('strong', {}, `${d.name} · ${d.transport.toUpperCase()}`),
+                h('span', { class: 'tag' }, d.lastSeenAt ? `Last packet ${when(d.lastSeenAt)}` : 'Waiting for packets'),
+              ),
+              h('div', { class: 'muted' }, `Token: ${d.tokenPreview}${d.frequencyMhz ? ` · ${d.frequencyMhz} MHz` : ''}${d.devEui ? ` · ID ${d.devEui}` : ''}`),
+              h('div', { class: 'row', style: 'margin-top:6px' },
+                h('button', {
+                  type: 'button',
+                  onclick: async () => {
+                    await fetch('/api/v1/devices/telemetry', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', 'X-NS': '1' },
+                      body: JSON.stringify({
+                        device_id: d.id,
+                        transport: d.transport,
+                        heart_rate_bpm: 88,
+                        spo2_pct: 98,
+                        accel_g: 1.04,
+                        temp_c: 36.7,
+                        battery_pct: 91,
+                        rssi_dbm: d.transport === 'lora' || d.transport === 'radio' ? -79 : -54,
+                        snr_db: d.transport === 'lora' || d.transport === 'radio' ? 8.5 : null,
+                        frequency_mhz: d.frequencyMhz,
+                        sos: false,
+                      }),
+                    });
+                    toast('Sent test HTTP packet to webhook.');
+                  },
+                }, 'Send test webhook packet'),
+                h('button', {
+                  type: 'button',
+                  onclick: async () => {
+                    await fetch(`/api/v1/devices/${d.id}`, { method: 'DELETE', headers: { 'X-NS': '1' } });
+                    wearableDevices = wearableDevices.filter((x) => x.id !== d.id);
+                    render();
+                  },
+                }, 'Remove'),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  // 5. Latest Live Biometrics & Packet Stream
+  out.push(
+    card(
+      'Live telemetry stream',
+      'wide',
+      latestPkt
+        ? h(
+            'div',
+            { class: 'kv' },
+            h('div', {}, h('strong', {}, 'Heart rate'), h('div', { class: 'big' }, latestPkt.heartRateBpm != null ? `${latestPkt.heartRateBpm} bpm` : '–')),
+            h('div', {}, h('strong', {}, 'SpO2 / Temp'), h('div', { class: 'muted' }, `${latestPkt.spo2Pct != null ? latestPkt.spo2Pct + '%' : '–'} · ${latestPkt.tempC != null ? latestPkt.tempC + ' °C' : '–'}`)),
+            h('div', {}, h('strong', {}, 'Motion / Accel'), h('div', { class: 'big' }, latestPkt.accelG != null ? `${latestPkt.accelG} g` : '–')),
+            h('div', {}, h('strong', {}, 'Radio / Link'), h('div', { class: 'muted' }, `${latestPkt.transport.toUpperCase()}${latestPkt.rssiDbm != null ? ` · ${latestPkt.rssiDbm} dBm` : ''}${latestPkt.frequencyMhz != null ? ` · ${latestPkt.frequencyMhz} MHz` : ''}`)),
+          )
+        : h('p', { class: 'muted' }, 'No live packets received yet. Connect a Bluetooth/USB radio wearable or push telemetry to the webhook URL.'),
+      wearablePackets.length > 0 &&
+        h(
+          'ul',
+          { class: 'list' },
+          wearablePackets.slice(0, 10).map((p) =>
+            h(
+              'li',
+              {},
+              h('strong', {}, `${p.deviceName} (${p.transport.toUpperCase()}) · ${when(p.receivedAt)}`),
+              h(
+                'div',
+                { class: 'muted' },
+                [
+                  p.heartRateBpm != null && `HR ${p.heartRateBpm} bpm`,
+                  p.spo2Pct != null && `SpO2 ${p.spo2Pct}%`,
+                  p.accelG != null && `Accel ${p.accelG} g`,
+                  p.rssiDbm != null && `RSSI ${p.rssiDbm} dBm`,
+                  p.snrDb != null && `SNR ${p.snrDb} dB`,
+                  p.anomalies?.length && `Flags: ${p.anomalies.join(', ')}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'Telemetry packet received',
+              ),
+            ),
+          ),
+        ),
+    ),
+  );
+
+  return out;
 }
 
 function drawTraces(canvas, channels, names, seconds) {
@@ -1704,10 +2318,12 @@ function render() {
     ['home', 'Overview', homeView],
     ['log', 'Log', logView],
     ['patterns', 'Patterns', patternsView],
+    ['risk', 'Risk ML', riskView],
     ['eeg', 'EEG', eegView],
+    ['devices', 'Devices', devicesView],
     ['help', 'Emergency', helpView],
     ['settings', 'Settings', settingsView],
-  ].filter(([id]) => !(effectiveRole === 'caregiver' && (id === 'patterns' || id === 'eeg')));
+  ].filter(([id]) => !(effectiveRole === 'caregiver' && (id === 'patterns' || id === 'risk' || id === 'eeg' || id === 'devices')));
 
   const view = tabs.find((t) => t[0] === tab) ?? tabs[0];
   const chooser =
@@ -1878,4 +2494,34 @@ setInterval(() => {
   }
 }, 15000);
 
+function startWearableStream() {
+  if (typeof EventSource === 'undefined') return;
+  try {
+    const es = new EventSource('/api/v1/devices/stream');
+    es.addEventListener('init', (ev) => {
+      const payload = JSON.parse(ev.data);
+      wearableDevices = payload.devices || [];
+      wearablePackets = payload.packets || [];
+      if (tab === 'devices') render();
+    });
+    es.addEventListener('devices', (ev) => {
+      const payload = JSON.parse(ev.data);
+      wearableDevices = payload.devices || [];
+      if (tab === 'devices') render();
+    });
+    es.addEventListener('telemetry', (ev) => {
+      const payload = JSON.parse(ev.data);
+      if (payload.devices) wearableDevices = payload.devices;
+      if (payload.packet) {
+        wearablePackets = [payload.packet, ...wearablePackets].slice(0, 60);
+        if (payload.packet.anomalies?.length) {
+          toast(`Wearable alert (${payload.packet.deviceName}): ${payload.packet.anomalies[0]}`);
+        }
+      }
+      if (tab === 'devices') render();
+    });
+  } catch {}
+}
+
+startWearableStream();
 boot();
