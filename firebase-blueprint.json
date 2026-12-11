@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User role and storage preference (PII isolated in private subcollection)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["patient", "caregiver", "clinician"] },
+        "storageMode": { "type": "string", "enum": ["cloud_and_local", "cloud"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "role", "storageMode", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII document storing user email",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "EmailDirectoryEntry": {
+      "title": "EmailDirectoryEntry",
+      "description": "Hashed email lookup mapping to UID, display name, and role (no PII stored)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["patient", "caregiver", "clinician"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "role", "updatedAt"]
+    },
+    "CareGrant": {
+      "title": "CareGrant",
+      "description": "Care-sharing grant linking a patient to a caregiver or clinician",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "patientName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "memberUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "memberRole": { "type": "string", "enum": ["caregiver", "clinician"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "patientName", "memberUid", "memberName", "memberRole", "createdAt"]
+    },
+    "PatientWorkspace": {
+      "title": "PatientWorkspace",
+      "description": "Patient safety plan and workspace metadata",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "emergencyNumber": { "type": "string", "pattern": "^\\+?[0-9]{3,15}$", "maxLength": 16 },
+        "safetyNotes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ownerName", "emergencyNumber", "safetyNotes", "createdAt", "updatedAt"]
+    },
+    "DiaryRecord": {
+      "title": "DiaryRecord",
+      "description": "Timestamped diary, medication, alert, or EEG summary record",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["seizure", "aura", "sleep", "medication", "dose", "alert", "eeg"] },
+        "occurredAt": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "body": { "type": "object" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorRole": { "type": "string", "enum": ["patient", "caregiver", "clinician"] },
+        "clientId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "kind", "occurredAt", "body", "authorId", "authorRole", "createdAt"]
+    },
+    "RecordReview": {
+      "title": "RecordReview",
+      "description": "Event label or alert acknowledgement submitted by patient, caregiver, or clinician",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reviewerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reviewerRole": { "type": "string", "enum": ["patient", "caregiver", "clinician"] },
+        "label": { "type": "string", "enum": ["confirmed", "suspected", "not_seizure", "insufficient"] },
+        "at": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "recordId", "reviewerId", "reviewerRole", "label", "at", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Activity audit trail entry for patient data access and updates",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "actorUid", "actor", "action", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User role and storage mode preference"
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only PII document"
+    },
+    "/emailDirectory/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailDirectoryEntry" },
+      "description": "Hashed-email lookup for care sharing"
+    },
+    "/grants/{grantId}": {
+      "schema": { "$ref": "#/entities/CareGrant" },
+      "description": "Caregiver and clinician access grants"
+    },
+    "/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/PatientWorkspace" },
+      "description": "Patient safety plan and workspace metadata"
+    },
+    "/patients/{patientId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/DiaryRecord" },
+      "description": "Patient diary, medication, alert, and EEG records"
+    },
+    "/patients/{patientId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/RecordReview" },
+      "description": "Reviews and alert acknowledgements"
+    },
+    "/patients/{patientId}/audits/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Patient audit log entries"
+    }
+  }
+}

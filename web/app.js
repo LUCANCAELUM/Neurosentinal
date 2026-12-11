@@ -1,0 +1,1881 @@
+// All user content is inserted as text nodes (see h), never as HTML.
+import {
+  initFirebase,
+  handleFirestoreError,
+  OperationType,
+  sha256Hex,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  limit,
+  serverTimestamp,
+  writeBatch,
+} from './firebase.js';
+import { computePatternsAndDecisionSupport } from './analysis.js';
+
+const $app = document.getElementById('app');
+
+let fb = null; // { app, auth, db, googleProvider }
+let fbUser = null; // Firebase Auth user or null
+let profile = null; // Firestore user profile when signed in
+let patients = []; // Accessible patient descriptors [{ id, name, role }]
+let pid = null; // Selected patientId (UID in cloud mode, 'local' in local mode)
+let data = null; // Current overview data
+let tab = 'home';
+let stale = false;
+let timerStart = null;
+let ticker = null;
+let demo = null;
+let setupNeeded = false;
+let authReady = false;
+let signingIn = false;
+
+const LOCAL_STATE_KEY = 'ns-local-diary-v1';
+
+const store = {
+  get: (k, d) => {
+    try {
+      const raw = localStorage.getItem(k);
+      return raw ? JSON.parse(raw) : d;
+    } catch {
+      return d;
+    }
+  },
+  set: (k, v) => {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  del: (k) => {
+    try {
+      localStorage.removeItem(k);
+    } catch {}
+  },
+};
+
+const keepTimer = (v) => {
+  timerStart = v;
+  store.set('ns-timer', v);
+};
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c);
+  return el;
+}
+
+const toast = (msg) => {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  clearTimeout(t._h);
+  t._h = setTimeout(() => (t.textContent = ''), 6000);
+};
+
+function localIso(d = new Date()) {
+  const p = (n) => String(Math.floor(Math.abs(n))).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${off >= 0 ? '+' : '-'}${p(off / 60)}:${p(off % 60)}`;
+}
+
+function makeId(prefix = 'id') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// Inline two-step confirm button (avoids blocked window.confirm inside iframes)
+function confirmActionButton(label, confirmLabel, cls, onConfirm) {
+  let armed = false;
+  let timer = null;
+  const btn = h('button', {
+    type: 'button',
+    class: cls,
+    onclick: () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = confirmLabel;
+        btn.classList.add('sos');
+        timer = setTimeout(() => {
+          armed = false;
+          btn.textContent = label;
+          btn.classList.remove('sos');
+        }, 4500);
+      } else {
+        clearTimeout(timer);
+        armed = false;
+        onConfirm();
+      }
+    },
+  }, label);
+  return btn;
+}
+
+/* ---------- Local Device Storage Helpers ---------- */
+function getLocalDiary() {
+  const raw = store.get(LOCAL_STATE_KEY, null);
+  if (raw && Array.isArray(raw.records)) return raw;
+  return {
+    records: [],
+    safety_plan: { emergency_number: '112', notes: '' },
+    nextSeq: 1,
+  };
+}
+
+function saveLocalDiary(state) {
+  return store.set(LOCAL_STATE_KEY, state);
+}
+
+function buildOverviewFromRecords(role, records, safetyPlan, members = [], audit = []) {
+  const sorted = [...records].sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
+  return {
+    role,
+    records: sorted,
+    safety_plan: safetyPlan || { emergency_number: '112', notes: '' },
+    monitoring: {
+      active: false,
+      reason: 'No monitoring device is connected. NeuroSentinel provides diary tracking, risk-factor summaries, and EEG signal screening for clinician review.',
+    },
+    forecast: {
+      available: true,
+      reason: 'Informational summary of recently logged factors — not a medical forecast or seizure prediction.',
+    },
+    patterns: role !== 'caregiver' ? computePatternsAndDecisionSupport(sorted) : null,
+    members,
+    audit,
+  };
+}
+
+/* ---------- Cloud Queue (used in cloud_and_local mode) ---------- */
+const qKey = () => (fbUser ? `ns-queue-${fbUser.uid}` : 'ns-queue-none');
+const getQueue = () => (fbUser ? store.get(qKey(), []) : []);
+const setQueue = (q) => fbUser && store.set(qKey(), q);
+
+function cacheKey(uid, targetPid) {
+  return `ns-cache-${uid}-${targetPid}`;
+}
+
+function clearCloudCachesForUser(uid) {
+  try {
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith(`ns-cache-${uid}-`))
+      .forEach((k) => localStorage.removeItem(k));
+  } catch {}
+}
+
+function isCloudAndLocal() {
+  return Boolean(fbUser && profile && profile.storageMode === 'cloud_and_local');
+}
+
+/* ---------- Server EEG Stateless Analysis ---------- */
+async function analyseEegFile(formEl) {
+  let res;
+  try {
+    res = await fetch('/api/v1/eeg/analyse', {
+      method: 'POST',
+      headers: { 'X-NS': '1' },
+      body: new FormData(formEl),
+    });
+  } catch {
+    throw new Error('EEG file analysis requires a connection to the server.');
+  }
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || 'Could not analyse EEG CSV.');
+  return out;
+}
+
+/* ---------- Firestore Operations ---------- */
+async function syncEmailDirectory(user, prof) {
+  if (!user?.email) return;
+  const emailHash = await sha256Hex(user.email);
+  const dirPath = `emailDirectory/${emailHash}`;
+  try {
+    await setDoc(doc(fb.db, 'emailDirectory', emailHash), {
+      uid: user.uid,
+      name: prof.name.slice(0, 80),
+      role: prof.role,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, dirPath);
+  }
+}
+
+async function loadCloudProfile(user) {
+  const userPath = `users/${user.uid}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(fb.db, 'users', user.uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, userPath);
+  }
+  if (!snap.exists()) return null;
+  return snap.data();
+}
+
+async function createCloudProfile(user, role, storageMode) {
+  const displayName = (user.displayName || user.email?.split('@')[0] || 'User').trim().slice(0, 80);
+  const effectiveStorage = role === 'patient' ? storageMode : 'cloud';
+
+  const userPath = `users/${user.uid}`;
+  try {
+    await setDoc(doc(fb.db, 'users', user.uid), {
+      uid: user.uid,
+      name: displayName,
+      role,
+      storageMode: effectiveStorage,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, userPath);
+  }
+
+  const privPath = `users/${user.uid}/private/info`;
+  try {
+    await setDoc(doc(fb.db, 'users', user.uid, 'private', 'info'), {
+      uid: user.uid,
+      email: (user.email || '').toLowerCase(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, privPath);
+  }
+
+  const prof = { uid: user.uid, name: displayName, role, storageMode: effectiveStorage };
+  await syncEmailDirectory(user, prof);
+
+  if (role === 'patient') {
+    const patPath = `patients/${user.uid}`;
+    try {
+      const existingPat = await getDoc(doc(fb.db, 'patients', user.uid));
+      if (!existingPat.exists()) {
+        await setDoc(doc(fb.db, 'patients', user.uid), {
+          ownerId: user.uid,
+          ownerName: displayName,
+          emergencyNumber: '112',
+          safetyNotes: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, patPath);
+    }
+  }
+
+  return prof;
+}
+
+async function loadCloudPatients(user, prof) {
+  if (prof.role === 'patient') {
+    return [{ id: user.uid, name: prof.name, role: 'patient' }];
+  }
+  const path = 'grants';
+  try {
+    const q = query(collection(fb.db, 'grants'), where('memberUid', '==', user.uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const g = d.data();
+        return { id: g.patientId, name: g.patientName, role: 'patient' };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+async function writeCloudRecord(targetPid, recordPayload) {
+  const recId = recordPayload.client_id ? makeId('rec') : makeId('rec');
+  const recPath = `patients/${targetPid}/records/${recId}`;
+  try {
+    await setDoc(doc(fb.db, 'patients', targetPid, 'records', recId), {
+      patientId: targetPid,
+      kind: recordPayload.kind,
+      occurredAt: recordPayload.occurred_at,
+      body: recordPayload.body,
+      authorId: fbUser.uid,
+      authorRole: targetPid === fbUser.uid ? 'patient' : profile.role,
+      clientId: recordPayload.client_id ?? null,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, recPath);
+  }
+
+  const auditId = makeId('aud');
+  try {
+    await setDoc(doc(fb.db, 'patients', targetPid, 'audits', auditId), {
+      patientId: targetPid,
+      actorUid: fbUser.uid,
+      actor: `${profile.name} (${targetPid === fbUser.uid ? 'patient' : profile.role})`,
+      action: `added ${recordPayload.kind}`,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `patients/${targetPid}/audits/${auditId}`);
+  }
+  return recId;
+}
+
+async function flushQueue() {
+  if (!fbUser || !profile) return;
+  const q = getQueue();
+  if (!q.length) return;
+  let remaining = [...q];
+  for (const item of q) {
+    try {
+      await writeCloudRecord(item.pid, item.record);
+      remaining = remaining.filter((x) => x.record.client_id !== item.record.client_id);
+      setQueue(remaining);
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (msg.includes('offline') || msg.includes('network') || msg.includes('unavailable')) {
+        return;
+      }
+      remaining = remaining.filter((x) => x.record.client_id !== item.record.client_id);
+      setQueue(remaining);
+      toast('An offline entry could not be synced.');
+    }
+  }
+  if (q.length > 0 && remaining.length === 0) {
+    toast('Offline entries synced to cloud.');
+  }
+}
+
+async function fetchCloudOverview(targetPid) {
+  const role = targetPid === fbUser.uid ? 'patient' : profile.role;
+  const patPath = `patients/${targetPid}`;
+  let patSnap;
+  try {
+    patSnap = await getDoc(doc(fb.db, 'patients', targetPid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, patPath);
+  }
+  const patData = patSnap.exists() ? patSnap.data() : { emergencyNumber: '112', safetyNotes: '' };
+  const safetyPlan = {
+    emergency_number: patData.emergencyNumber || '112',
+    notes: patData.safetyNotes || '',
+  };
+
+  // Records query strictly matches security rules for caregiver vs clinician/patient
+  const recColPath = `patients/${targetPid}/records`;
+  let recSnap;
+  try {
+    const recQ =
+      role === 'caregiver'
+        ? query(collection(fb.db, 'patients', targetPid, 'records'), where('kind', 'in', ['seizure', 'aura', 'alert']), limit(250))
+        : query(collection(fb.db, 'patients', targetPid, 'records'), limit(250));
+    recSnap = await getDocs(recQ);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, recColPath);
+  }
+
+  // Reviews query
+  const revColPath = `patients/${targetPid}/reviews`;
+  let revSnap;
+  try {
+    revSnap = await getDocs(query(collection(fb.db, 'patients', targetPid, 'reviews'), limit(250)));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, revColPath);
+  }
+
+  const reviewsByRecord = new Map();
+  for (const d of revSnap.docs) {
+    const v = d.data();
+    const list = reviewsByRecord.get(v.recordId) ?? [];
+    list.push({ label: v.label, role: v.reviewerRole, at: v.at });
+    reviewsByRecord.set(v.recordId, list);
+  }
+
+  const records = recSnap.docs.map((d) => {
+    const r = d.data();
+    const history = (reviewsByRecord.get(d.id) ?? []).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const clinical = history.filter((x) => x.role === 'clinician');
+    const current = (clinical.length > 0 ? clinical : history).at(-1) ?? null;
+    return {
+      id: d.id,
+      kind: r.kind,
+      occurred_at: r.occurredAt,
+      body: r.body || {},
+      author_role: r.authorRole,
+      label: current ? current.label : null,
+      labelled_by: current ? current.role : null,
+      reviews: history,
+    };
+  });
+
+  let members = [];
+  let audit = [];
+  if (role === 'patient') {
+    try {
+      const gSnap = await getDocs(query(collection(fb.db, 'grants'), where('patientId', '==', targetPid), limit(50)));
+      members = gSnap.docs.map((d) => {
+        const g = d.data();
+        return { id: g.memberUid, grantId: d.id, name: g.memberName, role: g.memberRole };
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'grants');
+    }
+
+    try {
+      const aSnap = await getDocs(query(collection(fb.db, 'patients', targetPid, 'audits'), limit(50)));
+      audit = aSnap.docs
+        .map((d) => {
+          const a = d.data();
+          const ts = a.createdAt?.toDate ? a.createdAt.toDate().toISOString() : localIso();
+          return { actor: a.actor, action: a.action, at: ts };
+        })
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+        .slice(0, 30);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, `patients/${targetPid}/audits`);
+    }
+  }
+
+  return buildOverviewFromRecords(role, records, safetyPlan, members, audit);
+}
+
+/* ---------- Unified Data Actions (Local OR Cloud / Cloud+Local) ---------- */
+async function refresh() {
+  if (!fbUser) {
+    // Pure local mode on this phone (no sign-in required)
+    const local = getLocalDiary();
+    pid = 'local';
+    stale = false;
+    data = buildOverviewFromRecords('patient', local.records, local.safety_plan, [], []);
+    render();
+    return;
+  }
+
+  if (setupNeeded) {
+    renderSetup();
+    return;
+  }
+
+  if (!pid) {
+    data = null;
+    render();
+    return;
+  }
+
+  try {
+    data = await fetchCloudOverview(pid);
+    stale = false;
+    if (isCloudAndLocal()) {
+      store.set(cacheKey(fbUser.uid, pid), { data, at: localIso() });
+    } else {
+      clearCloudCachesForUser(fbUser.uid);
+    }
+  } catch (err) {
+    const offline = !navigator.onLine || String(err?.message || '').toLowerCase().includes('offline');
+    if (offline && isCloudAndLocal()) {
+      const cached = store.get(cacheKey(fbUser.uid, pid), null);
+      if (cached?.data) {
+        data = cached.data;
+        stale = cached.at || true;
+      } else {
+        data = null;
+      }
+    } else {
+      toast('Could not load cloud data: ' + (err?.message || 'Error'));
+    }
+  }
+  render();
+}
+
+async function saveRecord(kind, body, whenDate) {
+  const occurredAt = localIso(whenDate);
+  if (Date.parse(occurredAt) > Date.now() + 5 * 60 * 1000) {
+    return toast('Timestamp cannot be in the future.');
+  }
+
+  if (!fbUser) {
+    const local = getLocalDiary();
+    const id = `local_${local.nextSeq++}`;
+    local.records.unshift({
+      id,
+      kind,
+      occurred_at: occurredAt,
+      body,
+      author_role: 'patient',
+      label: null,
+      labelled_by: null,
+      reviews: [],
+      client_id: makeId('loc'),
+    });
+    if (!saveLocalDiary(local)) {
+      return toast('NOT SAVED: this browser is blocking local storage.');
+    }
+    toast(kind === 'alert' ? 'Local alert recorded. Sign in to notify shared caregivers.' : 'Saved on this phone.');
+    await refresh();
+    return;
+  }
+
+  const recordPayload = {
+    kind,
+    body,
+    occurred_at: occurredAt,
+    client_id: makeId('cid'),
+  };
+
+  if (!navigator.onLine) {
+    if (kind === 'alert') {
+      return toast('NOT SENT. You are offline. Call someone or your emergency number now.');
+    }
+    if (isCloudAndLocal()) {
+      setQueue([...getQueue(), { pid, record: recordPayload }]);
+      // Optimistically update local cache
+      const cached = store.get(cacheKey(fbUser.uid, pid), null);
+      if (cached?.data) {
+        cached.data.records.unshift({
+          id: recordPayload.client_id,
+          kind,
+          occurred_at: occurredAt,
+          body,
+          author_role: pid === fbUser.uid ? 'patient' : profile.role,
+          label: null,
+          labelled_by: null,
+          reviews: [],
+        });
+        cached.data.patterns = computePatternsAndDecisionSupport(cached.data.records);
+        store.set(cacheKey(fbUser.uid, pid), cached);
+      }
+      toast('Offline: saved on this phone, will upload to cloud later.');
+      await refresh();
+      return;
+    }
+    return toast('Offline: Cloud-only mode requires an internet connection to save.');
+  }
+
+  try {
+    await writeCloudRecord(pid, recordPayload);
+    toast(
+      kind === 'alert'
+        ? 'Alert posted to cloud. Caregivers with access see it when they open the app.'
+        : isCloudAndLocal()
+          ? 'Saved to cloud and this phone.'
+          : 'Saved to cloud.',
+    );
+  } catch (err) {
+    toast(err?.message || 'Could not save entry.');
+  }
+  await refresh();
+}
+
+async function deleteRecordById(recordId) {
+  if (!fbUser) {
+    const local = getLocalDiary();
+    local.records = local.records.filter((r) => String(r.id) !== String(recordId));
+    saveLocalDiary(local);
+    toast('Deleted from this phone.');
+    await refresh();
+    return;
+  }
+
+  const recPath = `patients/${pid}/records/${recordId}`;
+  try {
+    await deleteDoc(doc(fb.db, 'patients', pid, 'records', recordId));
+    toast('Deleted.');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, recPath);
+  }
+  await refresh();
+}
+
+async function submitReview(recordId, label) {
+  const at = localIso();
+  if (!fbUser) {
+    const local = getLocalDiary();
+    const rec = local.records.find((r) => String(r.id) === String(recordId));
+    if (!rec) return;
+    rec.reviews = rec.reviews || [];
+    rec.reviews.push({ label, role: 'patient', at });
+    rec.label = label;
+    rec.labelled_by = 'patient';
+    saveLocalDiary(local);
+    await refresh();
+    return;
+  }
+
+  const revId = makeId('rev');
+  const revPath = `patients/${pid}/reviews/${revId}`;
+  const reviewerRole = pid === fbUser.uid ? 'patient' : profile.role;
+  try {
+    await setDoc(doc(fb.db, 'patients', pid, 'reviews', revId), {
+      patientId: pid,
+      recordId,
+      reviewerId: fbUser.uid,
+      reviewerRole,
+      label,
+      at,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, revPath);
+  }
+  await refresh();
+}
+
+async function saveSafetyPlan(emergencyNumber, notes) {
+  if (!/^\+?[0-9]{3,15}$/.test(emergencyNumber.trim())) {
+    return toast('Emergency number must be 3 to 15 digits.');
+  }
+  if (!fbUser) {
+    const local = getLocalDiary();
+    local.safety_plan = { emergency_number: emergencyNumber.trim(), notes: notes.trim() };
+    saveLocalDiary(local);
+    toast('Safety plan saved on this phone.');
+    await refresh();
+    return;
+  }
+
+  const patPath = `patients/${pid}`;
+  try {
+    await setDoc(
+      doc(fb.db, 'patients', pid),
+      {
+        ownerId: fbUser.uid,
+        ownerName: profile.name,
+        emergencyNumber: emergencyNumber.trim(),
+        safetyNotes: notes.trim(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    toast('Saved.');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, patPath);
+  }
+  await refresh();
+}
+
+async function grantAccessByEmail(email) {
+  if (!fbUser) return;
+  const emailHash = await sha256Hex(email);
+  const dirPath = `emailDirectory/${emailHash}`;
+  let dirSnap;
+  try {
+    dirSnap = await getDoc(doc(fb.db, 'emailDirectory', emailHash));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, dirPath);
+  }
+
+  if (!dirSnap.exists()) {
+    return toast('No signed-in caregiver or clinician account was found for that email.');
+  }
+  const member = dirSnap.data();
+  if (member.role === 'patient') {
+    return toast('That account is registered as a patient, not a caregiver or clinician.');
+  }
+  if (member.uid === fbUser.uid) {
+    return toast('You cannot grant access to yourself.');
+  }
+
+  const grantId = `${fbUser.uid}_${member.uid}`;
+  const grantPath = `grants/${grantId}`;
+  try {
+    await setDoc(doc(fb.db, 'grants', grantId), {
+      patientId: fbUser.uid,
+      patientName: profile.name,
+      memberUid: member.uid,
+      memberName: member.name,
+      memberRole: member.role,
+      createdAt: serverTimestamp(),
+    });
+    toast(`Access granted to ${member.name} (${member.role}).`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, grantPath);
+  }
+  await refresh();
+}
+
+async function revokeAccessGrant(grantId) {
+  if (!fbUser) return;
+  const grantPath = `grants/${grantId}`;
+  try {
+    await deleteDoc(doc(fb.db, 'grants', grantId));
+    toast('Access removed.');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, grantPath);
+  }
+  await refresh();
+}
+
+async function updateStorageMode(newMode) {
+  if (!fbUser || !profile) return;
+  const userPath = `users/${fbUser.uid}`;
+  try {
+    await setDoc(
+      doc(fb.db, 'users', fbUser.uid),
+      {
+        storageMode: newMode,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    profile.storageMode = newMode;
+    if (newMode === 'cloud') {
+      clearCloudCachesForUser(fbUser.uid);
+      toast('Switched to Cloud only. Local health record copies on this phone were cleared.');
+    } else {
+      toast('Switched to Cloud + local storage on this phone.');
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, userPath);
+  }
+  await refresh();
+}
+
+async function uploadLocalEntriesToCloud(clearLocalAfter = false) {
+  if (!fbUser || !profile || profile.role !== 'patient') return;
+  const local = getLocalDiary();
+  if (!local.records.length) {
+    return toast('No local entries on this phone to upload.');
+  }
+
+  // Upload medications first so dose medication_id references map cleanly
+  const medIdMap = new Map();
+  const meds = local.records.filter((r) => r.kind === 'medication');
+  const others = local.records.filter((r) => r.kind !== 'medication');
+
+  for (const m of meds) {
+    const newId = await writeCloudRecord(fbUser.uid, {
+      kind: m.kind,
+      occurred_at: m.occurred_at,
+      body: m.body,
+      client_id: m.client_id || makeId('mig'),
+    });
+    medIdMap.set(String(m.id), newId);
+  }
+
+  for (const r of others) {
+    const body = { ...r.body };
+    if (r.kind === 'dose' && medIdMap.has(String(body.medication_id))) {
+      body.medication_id = medIdMap.get(String(body.medication_id));
+    }
+    await writeCloudRecord(fbUser.uid, {
+      kind: r.kind,
+      occurred_at: r.occurred_at,
+      body,
+      client_id: r.client_id || makeId('mig'),
+    });
+  }
+
+  if (local.safety_plan && (local.safety_plan.notes || local.safety_plan.emergency_number !== '112')) {
+    await saveSafetyPlan(local.safety_plan.emergency_number || '112', local.safety_plan.notes || '');
+  }
+
+  if (clearLocalAfter) {
+    store.del(LOCAL_STATE_KEY);
+  }
+  toast(`Uploaded ${local.records.length} local entries to cloud.`);
+  await refresh();
+}
+
+async function deleteCloudAccount() {
+  if (!fbUser) return;
+  const uid = fbUser.uid;
+  try {
+    // Delete records, reviews, audits in batches
+    for (const sub of ['records', 'reviews', 'audits']) {
+      const snap = await getDocs(query(collection(fb.db, 'patients', uid, sub), limit(250)));
+      if (!snap.empty) {
+        const batch = writeBatch(fb.db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    }
+    const gSnap = await getDocs(query(collection(fb.db, 'grants'), where('patientId', '==', uid), limit(50)));
+    if (!gSnap.empty) {
+      const batch = writeBatch(fb.db);
+      gSnap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    await deleteDoc(doc(fb.db, 'patients', uid)).catch(() => {});
+    if (fbUser.email) {
+      const hEmail = await sha256Hex(fbUser.email);
+      await deleteDoc(doc(fb.db, 'emailDirectory', hEmail)).catch(() => {});
+    }
+    await deleteDoc(doc(fb.db, 'users', uid, 'private', 'info')).catch(() => {});
+    await deleteDoc(doc(fb.db, 'users', uid));
+    clearCloudCachesForUser(uid);
+    store.del(qKey());
+    await signOut(fb.auth);
+    toast('Cloud account and records deleted.');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+  }
+}
+
+async function handleGoogleSignIn() {
+  if (!fb || signingIn) return;
+  signingIn = true;
+  render();
+  try {
+    await signInWithPopup(fb.auth, fb.googleProvider);
+  } catch (err) {
+    toast(err?.message || 'Sign-in was cancelled.');
+  } finally {
+    signingIn = false;
+    render();
+  }
+}
+
+async function handleSignOut() {
+  if (!fb || !fbUser) return;
+  const uid = fbUser.uid;
+  clearCloudCachesForUser(uid);
+  await signOut(fb.auth);
+  profile = null;
+  patients = [];
+  pid = 'local';
+  setupNeeded = false;
+  tab = 'home';
+  toast('Signed out. Using local storage on this phone.');
+  await refresh();
+}
+
+/* ---------- Forms & Helpers ---------- */
+function form(fields, button, onSubmit) {
+  const f = h('form', {}, fields, h('button', { class: 'primary', type: 'submit' }, button));
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button[type=submit]');
+    btn.disabled = true;
+    f.dataset.busy = '1';
+    try {
+      await onSubmit(Object.fromEntries(new FormData(f)), f);
+    } finally {
+      btn.disabled = false;
+      delete f.dataset.busy;
+    }
+  });
+  return f;
+}
+
+const field = (label, name, props = {}) => h('label', {}, label, h('input', { name, ...props }));
+const select = (label, name, opts) =>
+  h('label', {}, label, h('select', { name }, opts.map(([v, t]) => h('option', { value: v }, t))));
+const card = (title, cls, ...kids) => h('section', { class: 'card ' + cls }, title && h('h2', {}, title), kids);
+
+function renderSetup() {
+  const localCount = getLocalDiary().records.length;
+  let selectedRole = 'patient';
+  let selectedStorage = 'cloud_and_local';
+
+  const draw = () => {
+    $app.replaceChildren(
+      h(
+        'main',
+        { class: 'auth', id: 'main' },
+        card(
+          'Finish cloud setup',
+          'wide',
+          h('p', { class: 'muted' }, `Signed in as ${fbUser.email}. Choose how you use NeuroSentinel and where to store your data.`),
+          h('label', {}, 'I am',
+            h(
+              'select',
+              {
+                onchange: (e) => {
+                  selectedRole = e.target.value;
+                  draw();
+                },
+              },
+              [
+                ['patient', 'Tracking my own seizures'],
+                ['caregiver', 'A caregiver'],
+                ['clinician', 'A clinician'],
+              ].map(([v, t]) => h('option', { value: v, selected: v === selectedRole }, t)),
+            ),
+          ),
+          selectedRole === 'patient' && [
+            h('h3', {}, 'Where should your records be stored?'),
+            h('label', { class: 'choice' },
+              h('input', {
+                type: 'radio',
+                name: 'storageMode',
+                value: 'cloud_and_local',
+                checked: selectedStorage === 'cloud_and_local',
+                onchange: () => { selectedStorage = 'cloud_and_local'; },
+              }),
+              h('div', {}, h('strong', {}, 'Cloud + local storage on this phone'),
+                h('div', { class: 'muted' }, 'Syncs to your cloud account and keeps a copy on this phone for offline use.')),
+            ),
+            h('label', { class: 'choice' },
+              h('input', {
+                type: 'radio',
+                name: 'storageMode',
+                value: 'cloud',
+                checked: selectedStorage === 'cloud',
+                onchange: () => { selectedStorage = 'cloud'; },
+              }),
+              h('div', {}, h('strong', {}, 'Cloud only'),
+                h('div', { class: 'muted' }, 'Stores records only in the cloud. Nothing is cached in this phone’s local storage.')),
+            ),
+          ],
+          h('div', { class: 'row', style: 'margin-top:14px' },
+            h('button', {
+              class: 'primary',
+              onclick: async () => {
+                try {
+                  profile = await createCloudProfile(fbUser, selectedRole, selectedStorage);
+                  setupNeeded = false;
+                  patients = await loadCloudPatients(fbUser, profile);
+                  pid = patients[0]?.id ?? null;
+                  if (selectedRole === 'patient' && localCount > 0) {
+                    await uploadLocalEntriesToCloud(false);
+                  }
+                  await refresh();
+                } catch (err) {
+                  toast(err?.message || 'Setup failed.');
+                }
+              },
+            }, localCount > 0 && selectedRole === 'patient' ? `Save setup & upload ${localCount} local entries` : 'Save & continue'),
+            h('button', { onclick: handleSignOut }, 'Cancel (use phone only)'),
+          ),
+        ),
+      ),
+    );
+  };
+  draw();
+}
+
+/* ---------- Views ---------- */
+const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const of = (kind) => data.records.filter((r) => r.kind === kind);
+const LABELS = {
+  confirmed: 'Confirmed',
+  suspected: 'Suspected',
+  not_seizure: 'Not a seizure',
+  insufficient: 'Insufficient information',
+};
+const tel = () => h('a', { class: 'btn sos', href: 'tel:' + data.safety_plan.emergency_number }, 'Call ' + data.safety_plan.emergency_number);
+
+function alerts() {
+  return of('alert')
+    .filter((a) => !a.reviews.length)
+    .map((a) =>
+      card(
+        'Help requested',
+        'wide alert',
+        h('p', {}, when(a.occurred_at) + (a.body.message ? ': ' + a.body.message : '')),
+        h(
+          'div',
+          { class: 'row' },
+          data.role !== 'patient' && tel(),
+          h(
+            'button',
+            { onclick: () => submitReview(a.id, 'confirmed') },
+            data.role === 'patient' ? 'Clear alert' : 'I have seen this',
+          ),
+        ),
+      ),
+    );
+}
+
+function eventItem(r) {
+  const b = r.body || {};
+  const canReview = data.role !== 'caregiver';
+  const pick = h(
+    'select',
+    { 'aria-label': 'Review label', class: 'auto' },
+    h('option', { value: '' }, 'Set label…'),
+    Object.entries(LABELS).map(([v, t]) => h('option', { value: v }, t)),
+  );
+  pick.addEventListener('change', () => pick.value && submitReview(r.id, pick.value));
+  return h(
+    'li',
+    {},
+    h(
+      'div',
+      { class: 'row spread' },
+      h('strong', {}, when(r.occurred_at)),
+      h('span', { class: 'tag' }, r.label ? `${LABELS[r.label]} · ${r.labelled_by}` : 'Not reviewed'),
+    ),
+    h(
+      'div',
+      { class: 'muted' },
+      `Duration: ${b.duration_seconds == null ? 'unknown' : b.duration_seconds + ' s'} · Awareness: ${b.awareness || 'unknown'} · Reported by ${r.author_role}`,
+    ),
+    b.description && h('div', {}, b.description),
+    h(
+      'div',
+      { class: 'row' },
+      canReview && pick,
+      data.role === 'patient' && confirmActionButton('Delete', 'Confirm delete', '', () => deleteRecordById(r.id)),
+    ),
+  );
+}
+
+function homeView() {
+  const events = of('seizure').filter((r) => r.label !== 'not_seizure');
+  const recent = events.filter((r) => Date.now() - Date.parse(r.occurred_at) < 30 * 864e5);
+  const meds = new Set(of('medication').map((r) => String(r.id)));
+  const doses = of('dose').filter(
+    (r) => meds.has(String(r.body?.medication_id)) && Date.now() - Date.parse(r.occurred_at) < 30 * 864e5,
+  );
+  const taken = doses.filter((d) => d.body.status === 'taken').length;
+  const sleep = of('sleep')[0];
+  const risk = data.patterns?.risk_summary;
+
+  return [
+    !fbUser &&
+      card(
+        'Using local storage on this phone',
+        'wide ok',
+        h('p', {}, 'Signing in is optional. Your diary, patterns, safety plan, and EEG summaries are saved right on this device. Sign in with Google anytime to back up to the cloud or share with caregivers and clinicians.'),
+        h('div', { class: 'row' },
+          h('button', { class: 'primary', disabled: signingIn, onclick: handleGoogleSignIn }, signingIn ? 'Signing in…' : 'Sign in with Google for cloud backup'),
+        ),
+      ),
+    card(
+      'Signal & screening status',
+      'wide warn',
+      h('p', {}, data.monitoring.reason),
+    ),
+    card(
+      'Logged events, last 30 days',
+      '',
+      h('div', { class: 'big' }, String(recent.length)),
+      h('p', { class: 'muted' }, events[0] ? 'Last: ' + when(events[0].occurred_at) : 'Nothing logged. That does not mean nothing happened.'),
+    ),
+    data.role !== 'caregiver' &&
+      card(
+        'Doses logged, last 30 days',
+        '',
+        h('div', { class: 'big' }, doses.length ? `${taken} of ${doses.length}` : 'No data'),
+        h('p', { class: 'muted' }, 'Marked taken. Doses nobody logged are not counted.'),
+      ),
+    data.role !== 'caregiver' &&
+      card(
+        'Last sleep entry',
+        '',
+        h('div', { class: 'big' }, sleep ? sleep.body.hours + ' h' : 'No data'),
+        h('p', { class: 'muted' }, sleep ? 'Woke ' + when(sleep.occurred_at) : ''),
+      ),
+    data.role !== 'caregiver' &&
+      risk &&
+      card(
+        'Observed diary risk factors',
+        risk.level === 'elevated' ? 'warn' : '',
+        h('div', { class: 'big' }, risk.label),
+        risk.factors.length > 0
+          ? h('ul', {}, risk.factors.map((f) => h('li', {}, f)))
+          : h('p', { class: 'muted' }, 'No recent short sleep, missed doses, clusters, or auras logged.'),
+        h('p', { class: 'muted' }, risk.disclaimer),
+      ),
+    card(
+      'Recent events',
+      'wide',
+      of('seizure').length ? h('ul', { class: 'list' }, of('seizure').slice(0, 5).map(eventItem)) : h('p', { class: 'muted' }, 'None yet.'),
+    ),
+  ];
+}
+
+function logView() {
+  const patient = data.role === 'patient';
+  const whenField = (label) => field(label, 'at', { type: 'datetime-local', required: true, value: localIso().slice(0, 16) });
+  const at = (v) => new Date(v.at);
+  const meds = of('medication');
+  return [
+    card(
+      'Record a seizure',
+      '',
+      form(
+        [
+          whenField('When it started'),
+          field('Duration in seconds (leave empty if unknown)', 'duration', { type: 'number', min: 0, max: 86400 }),
+          select('Awareness', 'awareness', [
+            ['unknown', 'Unknown'],
+            ['aware', 'Stayed aware'],
+            ['impaired', 'Impaired'],
+          ]),
+          h('label', {}, 'What happened', h('textarea', { name: 'description', maxlength: 2000, rows: 3 })),
+        ],
+        'Save event',
+        (v) =>
+          saveRecord(
+            'seizure',
+            { duration_seconds: v.duration === '' ? null : Number(v.duration), awareness: v.awareness, description: v.description },
+            at(v),
+          ),
+      ),
+    ),
+    card(
+      'Aura or warning feeling',
+      '',
+      h('p', { class: 'muted' }, 'One tap records it now. An aura is not always followed by a seizure.'),
+      h(
+        'div',
+        { class: 'row' },
+        ['Déjà vu', 'Unusual smell', 'Unusual taste', 'Visual disturbance', 'Sudden fear', 'Stomach sensation', 'Tingling', 'Change in awareness'].map((s) =>
+          h('button', { type: 'button', onclick: () => saveRecord('aura', { symptom: s }, new Date()) }, s),
+        ),
+      ),
+      form([field('Something else', 'symptom', { required: true, maxlength: 80 })], 'Record', (v, f) => {
+        f.reset();
+        return saveRecord('aura', v, new Date());
+      }),
+      h('ul', { class: 'list' }, of('aura').slice(0, 5).map((r) => h('li', {}, `${r.body.symptom} · ${when(r.occurred_at)}`))),
+    ),
+    patient &&
+      card(
+        'Sleep',
+        '',
+        form(
+          [
+            whenField('When you woke'),
+            field('Hours slept', 'hours', { type: 'number', step: '0.5', min: 0, max: 24, required: true }),
+          ],
+          'Save sleep',
+          (v) => saveRecord('sleep', { hours: Number(v.hours) }, at(v)),
+        ),
+      ),
+    patient &&
+      card(
+        'Medication',
+        '',
+        meds.length
+          ? h(
+              'ul',
+              { class: 'list' },
+              meds.map((med) => {
+                const last = of('dose').find((d) => String(d.body?.medication_id) === String(med.id));
+                return h(
+                  'li',
+                  {},
+                  h('strong', {}, `${med.body.name} ${med.body.dose}`),
+                  h('div', { class: 'muted' }, last ? `Last logged: ${last.body.status}, ${when(last.occurred_at)}` : 'No doses logged'),
+                  h(
+                    'div',
+                    { class: 'row' },
+                    ['taken', 'missed'].map((s) =>
+                      h('button', { type: 'button', onclick: () => saveRecord('dose', { medication_id: med.id, status: s }, new Date()) }, 'Mark ' + s),
+                    ),
+                    confirmActionButton('Delete', 'Confirm delete', '', () => deleteRecordById(med.id)),
+                  ),
+                );
+              }),
+            )
+          : h('p', { class: 'muted' }, 'No medications added. This app does not send reminders.'),
+        form(
+          [field('Name', 'name', { required: true }), field('Dose', 'dose', { required: true, placeholder: '500 mg' })],
+          'Add medication',
+          (v, f) => {
+            f.reset();
+            return saveRecord('medication', v, new Date());
+          },
+        ),
+      ),
+  ];
+}
+
+function downloadJson(filename, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function patternsView() {
+  const p = data.patterns;
+  const s = p.sleep;
+  const brief = p.diagnostic_brief;
+  const risk = p.risk_summary;
+  const bars = (rows) => {
+    const max = Math.max(1, ...rows.map((r) => r.count));
+    return h(
+      'div',
+      { class: 'bars' },
+      rows.map((r) => [h('span', {}, r.label), h('progress', { max, value: r.count, 'aria-label': r.label }), h('span', {}, String(r.count))]),
+    );
+  };
+
+  return [
+    card(
+      'About these numbers',
+      'wide warn',
+      h('p', {}, 'These are descriptive summaries and observed factors from logged entries. An association is not a cause, and automated screening does not establish a medical diagnosis.'),
+    ),
+    card(
+      'Observed diary risk factors',
+      risk.level === 'elevated' ? 'warn' : '',
+      h('div', { class: 'big' }, risk.label),
+      risk.factors.length > 0
+        ? h('ul', {}, risk.factors.map((f) => h('li', {}, f)))
+        : h('p', { class: 'muted' }, 'No recent risk factors observed in logged entries.'),
+      h('p', { class: 'muted' }, risk.disclaimer),
+    ),
+    p.enough_events
+      ? [
+          card('Time of day', '', bars(p.time_of_day)),
+          card('Day of week', '', bars(p.day_of_week)),
+          card(
+            'Spacing',
+            '',
+            h('p', {}, `Median gap between events: ${p.median_gap_days} days.`),
+            h('p', {}, `Events within 24 hours of the one before: ${p.clusters_within_24h}.`),
+          ),
+        ]
+      : card('Not enough events yet', '', h('p', {}, `${p.event_count} logged. Distributions appear from ${p.minimum_events}.`)),
+    card(
+      'Sleep and events',
+      '',
+      s.enough_data
+        ? [
+            h('p', {}, `After nights under ${s.threshold_hours} h: an event followed within 24 h on ${s.short.with_event} of ${s.short.nights} nights.`),
+            h('p', {}, `After other nights: ${s.other.with_event} of ${s.other.nights}.`),
+          ]
+        : h('p', {}, `Needs ${s.minimum_nights} short nights and ${s.minimum_nights} other nights. So far: ${s.short.nights} and ${s.other.nights}.`),
+    ),
+    card(
+      'Clinician diagnostic support brief',
+      'wide',
+      h('p', { class: 'muted' }, brief.note),
+      h(
+        'div',
+        { class: 'kv' },
+        h('div', {}, h('strong', {}, 'Review consensus'), h('div', { class: 'muted' }, `Confirmed: ${brief.labels.confirmed} · Suspected: ${brief.labels.suspected} · Not seizure: ${brief.labels.not_seizure} · Unreviewed: ${brief.labels.unreviewed}`)),
+        h('div', {}, h('strong', {}, 'Awareness semiology'), h('div', { class: 'muted' }, `Aware: ${brief.awareness.aware} · Impaired: ${brief.awareness.impaired} · Unknown: ${brief.awareness.unknown}`)),
+        h('div', {}, h('strong', {}, 'Duration'), h('div', { class: 'muted' }, brief.median_duration_sec != null ? `Median: ${brief.median_duration_sec} s · Max: ${brief.max_duration_sec} s` : 'No durations recorded')),
+        h('div', {}, h('strong', {}, '30-day dose adherence'), h('div', { class: 'muted' }, brief.adherence_pct != null ? `${brief.adherence_pct}% (${brief.doses_30d_taken}/${brief.doses_30d_total} logged taken)` : 'No doses logged')),
+      ),
+      brief.top_auras.length > 0 &&
+        h('p', {}, 'Frequent auras: ' + brief.top_auras.map((a) => `${a.symptom} (${a.count})`).join(', ')),
+      brief.clinical_clues?.length > 0 && [
+        h('h3', {}, 'Semiology & screening clues for clinician review'),
+        h('ul', {}, brief.clinical_clues.map((clue) => h('li', {}, clue))),
+      ],
+      brief.eeg_highlights.length > 0 && [
+        h('h3', {}, 'EEG screening highlights'),
+        h('ul', { class: 'list' }, brief.eeg_highlights.map((e) =>
+          h('li', {}, `${e.filename} (${when(e.occurred_at)}): `, e.flags.length ? e.flags.join('; ') : 'No automated screening flags'),
+        )),
+      ],
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', {
+          type: 'button',
+          onclick: () => downloadJson('neurosentinel-clinical-brief.json', { generated_at: localIso(), ...brief }),
+        }, 'Download clinical brief (JSON)'),
+      ),
+    ),
+    card('All events', 'wide', h('ul', { class: 'list' }, of('seizure').map(eventItem))),
+  ];
+}
+
+function drawTraces(canvas, channels, names, seconds) {
+  const w = (canvas.width = canvas.clientWidth * devicePixelRatio);
+  const lane = 46 * devicePixelRatio;
+  canvas.height = lane * channels.length + 20 * devicePixelRatio;
+  canvas.style.height = canvas.height / devicePixelRatio + 'px';
+  const c = canvas.getContext('2d');
+  c.font = `${11 * devicePixelRatio}px system-ui`;
+  const scale = Math.max(
+    1e-9,
+    ...channels.flatMap((x) => {
+      const m = x.reduce((a, b) => a + b, 0) / x.length;
+      return x.map((v) => Math.abs(v - m));
+    }),
+  );
+  channels.forEach((x, i) => {
+    const mid = lane * (i + 0.5);
+    const mean = x.reduce((a, b) => a + b, 0) / x.length;
+    c.strokeStyle = '#6ee7b7';
+    c.beginPath();
+    x.forEach((v, j) => c.lineTo((j / (x.length - 1)) * w, mid - ((v - mean) / scale) * lane * 0.48));
+    c.stroke();
+    c.fillStyle = '#fff';
+    c.fillText(names[i], 6, mid - lane * 0.3);
+  });
+  c.fillStyle = '#b4bdb8';
+  c.fillText('0 s', 6, canvas.height - 6);
+  c.fillText(`${seconds} s · lane half-height ≈ ${Math.round(scale)} units`, w - 220 * devicePixelRatio, canvas.height - 6);
+}
+
+function eegView() {
+  const out = [];
+  const demoCanvas = h('canvas', { role: 'img', 'aria-label': 'Simulated waveforms, not real brain activity' });
+  out.push(
+    card(
+      'Simulated demonstration, not your brain',
+      'wide dark',
+      h('p', { class: 'muted' }, 'Computer-generated waves to show the viewer. Never saved.'),
+      h(
+        'button',
+        {
+          type: 'button',
+          onclick: () => {
+            if (demo) {
+              clearInterval(demo);
+              demo = null;
+              return;
+            }
+            let t = 0;
+            const ch = [10, 6, 20, 3];
+            demo = setInterval(() => {
+              if (!demoCanvas.isConnected) {
+                clearInterval(demo);
+                demo = null;
+                return;
+              }
+              t += 0.1;
+              drawTraces(
+                demoCanvas,
+                ch.map((f, k) => Array.from({ length: 600 }, (_, j) => 20 * Math.sin(2 * Math.PI * f * (t + j / 150) + k) + 12 * (Math.random() - 0.5))),
+                ['SIM 1', 'SIM 2', 'SIM 3', 'SIM 4'],
+                4,
+              );
+            }, 100);
+          },
+        },
+        'Start or stop simulation',
+      ),
+      demoCanvas,
+    ),
+  );
+
+  if (data.role === 'patient') {
+    out.push(
+      card(
+        'Import a recording',
+        'wide',
+        h('p', { class: 'muted' }, 'CSV with channel names in the first row, then one row per sample, in microvolts. Computes band power, signal quality, sharp transient candidates, and slowing ratio for clinician review (not an automated diagnosis).'),
+        form(
+          [
+            field('CSV file', 'file', { type: 'file', accept: '.csv,text/csv', required: true }),
+            field('Sampling rate (Hz)', 'rate', { type: 'number', min: 100, max: 2000, required: true, value: '250' }),
+          ],
+          'Import & screen',
+          async (_, f) => {
+            try {
+              const analysed = await analyseEegFile(f);
+              await saveRecord('eeg', analysed, new Date());
+              f.reset();
+            } catch (err) {
+              toast(err?.message || 'Could not import EEG CSV.');
+            }
+          },
+        ),
+        h('div', { class: 'row', style: 'margin-top:10px' },
+          h('button', {
+            type: 'button',
+            onclick: () => {
+              const rate = 250;
+              const rows = ['Fp1,Fp2,O1,O2'];
+              for (let i = 0; i < rate * 6; i++) {
+                const t = i / rate;
+                const spike = i % 150 === 40 ? 115 : 0;
+                const fp1 = (28 * Math.sin(2 * Math.PI * 2.5 * t) + spike).toFixed(2);
+                const fp2 = (14 * Math.sin(2 * Math.PI * 10 * t)).toFixed(2);
+                const o1 = (22 * Math.sin(2 * Math.PI * 10 * t)).toFixed(2);
+                const o2 = (20 * Math.sin(2 * Math.PI * 10 * t)).toFixed(2);
+                rows.push(`${fp1},${fp2},${o1},${o2}`);
+              }
+              const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'sample-eeg-250hz.csv';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              URL.revokeObjectURL(url);
+            },
+          }, 'Download sample EEG CSV (250 Hz)'),
+        ),
+      ),
+    );
+  }
+
+  for (const r of of('eeg')) {
+    const b = r.body;
+    const canvas = h('canvas', { role: 'img', 'aria-label': 'Imported EEG traces' });
+    out.push(
+      card(
+        b.filename || 'EEG recording',
+        'wide',
+        h(
+          'p',
+          { class: 'muted' },
+          `Imported ${when(r.occurred_at)} · ${b.seconds} s at ${b.rate_hz} Hz · first ${b.preview?.seconds ?? '?'} s shown` +
+            (typeof b.asymmetry_pct === 'number' ? ` · Inter-channel asymmetry: ${b.asymmetry_pct}%` : ''),
+        ),
+        canvas,
+        h('h3', {}, 'Spectral band power & signal screening (for clinician review, not a diagnosis)'),
+        h(
+          'div',
+          { class: 'table' },
+          h(
+            'table',
+            {},
+            h('tr', {}, ['Channel', 'Delta', 'Theta', 'Alpha', 'Beta', 'Gamma', 'Slow ratio', 'Transients/m', 'Screening & quality'].map((x) => h('th', {}, x))),
+            (b.channels || []).map((c) => {
+              const notes = [...(c.quality_problems || []), ...(c.screening_flags || [])];
+              return h(
+                'tr',
+                {},
+                h('td', {}, c.name),
+                ['delta', 'theta', 'alpha', 'beta', 'gamma'].map((k) =>
+                  h('td', {}, c.relative_band_power ? String(c.relative_band_power[k]) : '–'),
+                ),
+                h('td', {}, c.slowing_ratio != null ? String(c.slowing_ratio) : '–'),
+                h('td', {}, c.transients_per_min != null ? String(c.transients_per_min) : '–'),
+                h('td', {}, notes.join('; ') || 'No faults or flags'),
+              );
+            }),
+          ),
+        ),
+        data.role === 'patient' && confirmActionButton('Delete recording', 'Confirm delete', '', () => deleteRecordById(r.id)),
+      ),
+    );
+    if (b.preview?.channels?.length) {
+      requestAnimationFrame(() =>
+        canvas.isConnected && drawTraces(canvas, b.preview.channels, (b.channels || []).map((c) => c.name), b.preview.seconds),
+      );
+    }
+  }
+  return out;
+}
+
+function helpView() {
+  const clock = h('div', { class: 'big', role: 'timer' }, '0:00');
+  const note = h('p', { role: 'alert' });
+  const tick = () => {
+    const s = Math.floor((Date.now() - timerStart) / 1000);
+    clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    note.textContent = s >= 300 ? '5 minutes have passed. Call emergency services now.' : '';
+  };
+  clearInterval(ticker);
+  if (timerStart) {
+    tick();
+    ticker = setInterval(tick, 1000);
+  }
+  const plan = data.safety_plan;
+  return [
+    card(
+      'Seizure timer',
+      '',
+      clock,
+      note,
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { class: 'primary', type: 'button', onclick: () => { if (!timerStart) { keepTimer(Date.now()); render(); } } }, 'Start'),
+        h(
+          'button',
+          {
+            type: 'button',
+            onclick: () => {
+              if (!timerStart) return;
+              const start = new Date(timerStart);
+              const seconds = Math.round((Date.now() - timerStart) / 1000);
+              keepTimer(null);
+              clearInterval(ticker);
+              saveRecord('seizure', { duration_seconds: seconds, awareness: 'unknown', description: 'Timed with the seizure timer.' }, start);
+            },
+          },
+          'Stop and save',
+        ),
+        tel(),
+      ),
+    ),
+    card(
+      'First aid',
+      '',
+      h(
+        'ul',
+        {},
+        [
+          'Stay with the person and time the seizure.',
+          'Move hard or sharp things away and cushion the head.',
+          'Loosen anything tight around the neck.',
+          'Turn them onto their side as soon as it is safe.',
+          'Do not hold them down. Put nothing in their mouth.',
+          'Stay until they are fully awake and aware.',
+        ].map((x) => h('li', {}, x)),
+      ),
+      h('h3', {}, 'Call emergency services if'),
+      h(
+        'ul',
+        {},
+        [
+          'It lasts 5 minutes or more, or another follows without recovery.',
+          'Breathing is difficult or they do not wake.',
+          'They are injured, or it happened in water.',
+          'It is their first seizure, or they are pregnant or have diabetes.',
+        ].map((x) => h('li', {}, x)),
+      ),
+    ),
+    card(
+      'Personal safety plan',
+      '',
+      data.role === 'patient'
+        ? form(
+            [
+              field('Emergency number', 'emergency_number', { type: 'tel', required: true, value: plan.emergency_number }),
+              h(
+                'label',
+                {},
+                'Instructions for helpers (agree these with your clinician)',
+                h('textarea', { name: 'notes', rows: 5, maxlength: 2000 }, plan.notes),
+              ),
+            ],
+            'Save plan',
+            (v) => saveSafetyPlan(v.emergency_number, v.notes),
+          )
+        : h('p', { class: 'pre' }, plan.notes || 'No instructions written.'),
+    ),
+  ];
+}
+
+function settingsView() {
+  const localCount = getLocalDiary().records.length;
+  const out = [
+    card(
+      'Display',
+      '',
+      h('button', { type: 'button', onclick: () => store.set('ns-large', document.body.classList.toggle('large')) }, 'Toggle larger text'),
+    ),
+    card(
+      'Storage & cloud sync',
+      'wide',
+      !fbUser
+        ? [
+            h('p', {}, `Currently storing data in local storage on this phone (${localCount} local record${localCount === 1 ? '' : 's'}). Signing in is optional.`),
+            h('p', { class: 'muted' }, 'Sign in with Google to save your diary to the cloud, keep a synced copy on this phone, or share access with caregivers and clinicians.'),
+            h('button', { class: 'primary', type: 'button', disabled: signingIn, onclick: handleGoogleSignIn }, signingIn ? 'Signing in…' : 'Sign in with Google'),
+          ]
+        : [
+            h('p', {}, `Signed in as ${fbUser.email} (${profile.role}).`),
+            profile.role === 'patient' && [
+              h('label', { class: 'choice' },
+                h('input', {
+                  type: 'radio',
+                  name: 'prefStorage',
+                  checked: profile.storageMode === 'cloud_and_local',
+                  onchange: () => updateStorageMode('cloud_and_local'),
+                }),
+                h('div', {}, h('strong', {}, 'Cloud + local storage on this phone'),
+                  h('div', { class: 'muted' }, 'Saves to Firestore and keeps a cached copy + offline queue on this phone.')),
+              ),
+              h('label', { class: 'choice' },
+                h('input', {
+                  type: 'radio',
+                  name: 'prefStorage',
+                  checked: profile.storageMode === 'cloud',
+                  onchange: () => updateStorageMode('cloud'),
+                }),
+                h('div', {}, h('strong', {}, 'Cloud only'),
+                  h('div', { class: 'muted' }, 'Saves only in Firestore. Local health record copies on this phone are removed.')),
+              ),
+              localCount > 0 &&
+                h('div', { class: 'row', style: 'margin-top:10px' },
+                  h('button', { type: 'button', onclick: () => uploadLocalEntriesToCloud(true) }, `Upload ${localCount} local-only phone entries to cloud & clear local`),
+                ),
+            ],
+            h('div', { class: 'row', style: 'margin-top:10px' },
+              h('button', { type: 'button', onclick: handleSignOut }, 'Sign out (switch to phone-only mode)'),
+            ),
+          ],
+    ),
+  ];
+
+  if (fbUser && data?.role === 'patient') {
+    out.push(
+      card(
+        'People with access',
+        '',
+        h('p', { class: 'muted' }, 'Caregivers see events, auras, alerts and your safety plan. Clinicians also see sleep, medication and EEG. Only add people you know.'),
+        h(
+          'ul',
+          { class: 'list' },
+          (data.members || []).map((m) =>
+            h(
+              'li',
+              { class: 'row spread' },
+              `${m.name} · ${m.role}`,
+              h('button', { type: 'button', onclick: () => revokeAccessGrant(m.grantId) }, 'Remove'),
+            ),
+          ),
+        ),
+        form(
+          [field('Their Google email', 'email', { type: 'email', required: true })],
+          'Give access',
+          async (v, f) => {
+            await grantAccessByEmail(v.email);
+            f.reset();
+          },
+        ),
+      ),
+    );
+  }
+
+  if (data?.role === 'patient') {
+    out.push(
+      card(
+        'Your data',
+        '',
+        h('div', { class: 'row' },
+          h('button', {
+            type: 'button',
+            onclick: () => downloadJson('neurosentinel-export.json', { exported_at: localIso(), safety_plan: data.safety_plan, records: data.records }),
+          }, 'Download my data (JSON)'),
+          data.patterns?.diagnostic_brief &&
+            h('button', {
+              type: 'button',
+              onclick: () => downloadJson('neurosentinel-clinical-brief.json', { generated_at: localIso(), ...data.patterns.diagnostic_brief }),
+            }, 'Download clinical brief (JSON)'),
+        ),
+        fbUser && data.audit?.length > 0 && [
+          h('h3', {}, 'Activity log'),
+          h('ul', { class: 'list' }, data.audit.slice(0, 10).map((a) => h('li', { class: 'muted' }, `${a.actor} ${a.action} · ${when(a.at)}`))),
+        ],
+      ),
+    );
+  }
+
+  if (!fbUser) {
+    out.push(
+      card(
+        'Local device data',
+        '',
+        h('p', { class: 'muted' }, 'Clear all NeuroSentinel records saved in this phone’s local storage.'),
+        confirmActionButton('Clear local device data', 'Confirm clear all local data', 'danger', () => {
+          store.del(LOCAL_STATE_KEY);
+          toast('Local device data cleared.');
+          refresh();
+        }),
+      ),
+    );
+  } else {
+    out.push(
+      card(
+        'Delete cloud account',
+        '',
+        h('p', { class: 'muted' }, 'Permanently removes your cloud profile and, for patients, all cloud records.'),
+        confirmActionButton('Delete my cloud account', 'Confirm permanent deletion', 'danger', deleteCloudAccount),
+      ),
+    );
+  }
+
+  return out;
+}
+
+// Preserve form drafts across redraws
+function drafts() {
+  const out = [];
+  for (const f of $app.querySelectorAll('form:not([data-busy])'))
+    for (const el of f.querySelectorAll('input:not([type=file]), textarea, select'))
+      if (el.tagName === 'SELECT' ? el.selectedIndex > 0 : el.value !== el.defaultValue)
+        out.push([`${tab}|${pid}|${f.querySelector('[type=submit]')?.textContent}|${el.name}`, el.value]);
+  return new Map(out);
+}
+
+let drawn = '';
+function render() {
+  if (!authReady) return;
+  if (fbUser && setupNeeded) return renderSetup();
+
+  const keep = drawn === `${tab}|${pid}` ? drafts() : new Map();
+  const focused = document.activeElement?.name;
+  drawn = `${tab}|${pid}`;
+
+  const effectiveRole = data?.role ?? (fbUser ? profile?.role : 'patient');
+  const tabs = [
+    ['home', 'Overview', homeView],
+    ['log', 'Log', logView],
+    ['patterns', 'Patterns', patternsView],
+    ['eeg', 'EEG', eegView],
+    ['help', 'Emergency', helpView],
+    ['settings', 'Settings', settingsView],
+  ].filter(([id]) => !(effectiveRole === 'caregiver' && (id === 'patterns' || id === 'eeg')));
+
+  const view = tabs.find((t) => t[0] === tab) ?? tabs[0];
+  const chooser =
+    fbUser &&
+    profile?.role !== 'patient' &&
+    patients.length > 0 &&
+    h(
+      'select',
+      {
+        'aria-label': 'Patient',
+        class: 'auto',
+        onchange: (e) => {
+          pid = e.target.value;
+          data = null;
+          refresh();
+        },
+      },
+      patients.map((p) => h('option', { value: p.id, selected: p.id === pid }, p.name)),
+    );
+
+  const pending = getQueue().length;
+  const content = data
+    ? view[2]()
+    : view[0] === 'settings'
+      ? settingsView()
+      : [
+          card(
+            'Nothing to show',
+            'wide',
+            h('p', {}, pid ? 'Could not load records.' : `Ask a patient to give access to ${fbUser?.email}, then reload.`),
+          ),
+        ];
+
+  const subtitle = !fbUser
+    ? 'This phone only · Not signed in'
+    : `${profile.name} · ${profile.role} · ${profile.storageMode === 'cloud_and_local' ? 'Cloud + local storage' : 'Cloud only'}`;
+
+  $app.replaceChildren(
+    h(
+      'header',
+      {},
+      h('div', {}, h('h1', {}, 'NeuroSentinel'), h('div', { class: 'muted' }, subtitle)),
+      h(
+        'div',
+        { class: 'row' },
+        chooser,
+        effectiveRole === 'patient' &&
+          confirmActionButton('Ask for help', 'Confirm help alert', 'sos', () =>
+            saveRecord('alert', { message: 'I need help.' }, new Date()),
+          ),
+        !fbUser
+          ? h('button', { class: 'primary', type: 'button', disabled: signingIn, onclick: handleGoogleSignIn }, signingIn ? 'Signing in…' : 'Sign in with Google')
+          : h('button', { type: 'button', onclick: handleSignOut }, 'Sign out'),
+      ),
+    ),
+    h(
+      'nav',
+      { 'aria-label': 'Sections' },
+      tabs.map(([id, label]) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-current': id === view[0] ? 'page' : null,
+            onclick: () => {
+              tab = id;
+              render();
+            },
+          },
+          label,
+        ),
+      ),
+    ),
+    h(
+      'main',
+      { id: 'main' },
+      stale &&
+        card(
+          'Offline',
+          'wide warn',
+          h('p', {}, `Showing a saved copy on this phone${typeof stale === 'string' ? ' from ' + when(stale) : ''}. New cloud alerts will not appear until reconnected.`),
+        ),
+      pending > 0 &&
+        card(
+          'Waiting to upload',
+          'wide warn',
+          h('p', {}, `${pending} entr${pending === 1 ? 'y is' : 'ies are'} queued on this phone and will upload to the cloud automatically.`),
+        ),
+      data && alerts(),
+      content,
+    ),
+  );
+
+  for (const el of $app.querySelectorAll('form input:not([type=file]), form textarea, form select')) {
+    const key = `${tab}|${pid}|${el.form.querySelector('[type=submit]')?.textContent}|${el.name}`;
+    if (keep.has(key)) {
+      el.value = keep.get(key);
+      if (el.name === focused) el.focus();
+    }
+  }
+}
+
+/* ---------- Boot ---------- */
+timerStart = store.get('ns-timer', null);
+if (store.get('ns-large', false)) document.body.classList.add('large');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+async function boot() {
+  try {
+    fb = await initFirebase();
+    onAuthStateChanged(fb.auth, async (user) => {
+      fbUser = user;
+      authReady = true;
+      if (!user) {
+        profile = null;
+        patients = [];
+        setupNeeded = false;
+        pid = 'local';
+        await refresh();
+        return;
+      }
+
+      try {
+        profile = await loadCloudProfile(user);
+        if (!profile) {
+          setupNeeded = true;
+          renderSetup();
+          return;
+        }
+        setupNeeded = false;
+        await syncEmailDirectory(user, profile);
+        patients = await loadCloudPatients(user, profile);
+        if (!patients.some((p) => p.id === pid)) {
+          pid = patients[0]?.id ?? null;
+        }
+        await flushQueue();
+        await refresh();
+      } catch (err) {
+        toast('Could not load cloud profile: ' + (err?.message || 'Error'));
+        await refresh();
+      }
+    });
+  } catch (err) {
+    console.warn('Firebase init failed, continuing in local device mode:', err);
+    authReady = true;
+    fbUser = null;
+    await refresh();
+  }
+}
+
+addEventListener('online', () => {
+  if (fbUser && profile) {
+    flushQueue().then(refresh);
+  }
+});
+
+// Poll so caregivers/clinicians see new cloud alerts while open
+setInterval(() => {
+  if (
+    fbUser &&
+    profile &&
+    profile.role !== 'patient' &&
+    !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) &&
+    tab !== 'eeg' &&
+    tab !== 'log'
+  ) {
+    refresh();
+  }
+}, 15000);
+
+boot();

@@ -1,0 +1,560 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import bcrypt from 'bcryptjs';
+import cookieParser from 'cookie-parser';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
+import { ZodError, type ZodType } from 'zod';
+import { parseCsv, previewEeg, summariseEeg } from './src/eeg.js';
+import {
+  GrantSchema,
+  KIND_SCHEMAS,
+  LoginSchema,
+  NewRecordSchema,
+  RegisterSchema,
+  ReviewSchema,
+  SafetyPlanSchema,
+} from './src/models.js';
+import { analysePatterns } from './src/patterns.js';
+import { store, type RecordKind, type Role, type User } from './src/store.js';
+
+const PORT = Number(process.env.PORT || 3000);
+const WEB_DIR = path.join(process.cwd(), 'web');
+const FIREBASE_CONFIG_PATH = path.join(process.cwd(), 'firebase-applet-config.json');
+const SESSION_SECONDS = 7 * 86400;
+
+const READ: Record<Exclude<Role, 'patient'>, Set<RecordKind>> = {
+  caregiver: new Set(['seizure', 'aura', 'alert']),
+  clinician: new Set(['seizure', 'aura', 'sleep', 'medication', 'dose', 'alert', 'eeg']),
+};
+
+const WRITE: Record<Role, Set<RecordKind>> = {
+  patient: new Set(['seizure', 'aura', 'sleep', 'medication', 'dose', 'alert']),
+  caregiver: new Set(['seizure', 'aura']),
+  clinician: new Set(),
+};
+
+const ALL_KINDS = new Set<RecordKind>([
+  'seizure',
+  'aura',
+  'sleep',
+  'medication',
+  'dose',
+  'alert',
+  'eeg',
+]);
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface AuthedRequest extends Request {
+  user?: User;
+}
+
+const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00');
+const digest = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
+
+const publicUser = (u: User) => ({
+  id: u.id,
+  name: u.name,
+  email: u.email,
+  role: u.role,
+});
+
+function parseBody<T>(schema: ZodType<T>, raw: unknown): T {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, 'Expected a JSON object.');
+  }
+  return schema.parse(raw);
+}
+
+function requireSignedIn(req: AuthedRequest, _res: Response, next: NextFunction) {
+  const token = typeof req.cookies?.ns_session === 'string' ? req.cookies.ns_session : '';
+  const user = token ? store.getValidSessionUser(digest(token)) : undefined;
+  if (!user) {
+    return next(new HttpError(401, 'Please sign in.'));
+  }
+  req.user = user;
+  next();
+}
+
+function requireAccess(user: User, pid: number): Role {
+  if (user.id === pid && user.role === 'patient') {
+    return 'patient';
+  }
+  if (store.hasGrant(pid, user.id)) {
+    return user.role;
+  }
+  throw new HttpError(404, 'Not found.');
+}
+
+function ownerOnly(user: User, pid: number) {
+  if (requireAccess(user, pid) !== 'patient') {
+    throw new HttpError(403, 'Only the patient can do this.');
+  }
+}
+
+function audit(patientId: number, user: User, action: string) {
+  store.addAudit(patientId, `${user.name} (${user.role})`, action, nowIso());
+}
+
+function loadRecords(pid: number, kinds: Set<RecordKind>) {
+  const rows = store.getRecordsForPatient(pid, kinds);
+  const out = rows.map((r) => {
+    const history = store.getReviews(r.id).map((v) => ({
+      label: v.label,
+      role: v.reviewerRole,
+      at: v.at,
+    }));
+    const clinical = history.filter((h) => h.role === 'clinician');
+    const current = (clinical.length > 0 ? clinical : history).at(-1) ?? null;
+    return {
+      id: r.id,
+      kind: r.kind,
+      occurred_at: r.occurredAt,
+      body: r.body,
+      author_role: r.authorRole,
+      label: current ? current.label : null,
+      labelled_by: current ? current.role : null,
+      reviews: history,
+    };
+  });
+  return out.sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
+}
+
+function parseIntParam(raw: string | string[]): number {
+  const str = Array.isArray(raw) ? raw[0] : raw;
+  const n = Number(str);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new HttpError(404, 'Not found.');
+  }
+  return n;
+}
+
+const app = express();
+app.set('trust proxy', 1);
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 },
+});
+
+const failures = new Map<string, number[]>();
+
+app.use(express.json({ limit: '8mb' }));
+app.use(cookieParser());
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  next();
+});
+
+app.use((req, _res, next) => {
+  if (req.path.startsWith('/api/') && req.method !== 'GET' && req.method !== 'HEAD') {
+    if (req.get('X-NS') !== '1') {
+      return next(new HttpError(403, 'Missing request header.'));
+    }
+  }
+  next();
+});
+
+// Serve Firebase client config to zero-build frontend
+app.get('/firebase-applet-config.json', (_req, res, next) => {
+  if (!fs.existsSync(FIREBASE_CONFIG_PATH)) {
+    return next(new HttpError(404, 'Firebase config not found.'));
+  }
+  res.sendFile(FIREBASE_CONFIG_PATH);
+});
+
+// Stateless EEG CSV parsing, Welch spectral analysis & signal screening
+app.post('/api/v1/eeg/analyse', upload.single('file'), (req, res, next) => {
+  try {
+    if (!req.file) {
+      throw new HttpError(400, 'Choose a CSV file.');
+    }
+    const rate = Number(req.body?.rate);
+    if (!Number.isFinite(rate)) {
+      throw new HttpError(422, 'Sampling rate must be between 100 and 2000 Hz.');
+    }
+    const text = req.file.buffer.toString('utf8');
+    let result: Record<string, unknown>;
+    try {
+      const { names, data } = parseCsv(text);
+      const summary = summariseEeg(names, data, rate);
+      result = {
+        ...summary,
+        preview: previewEeg(data, rate),
+        filename: (req.file.originalname || 'recording.csv').slice(0, 100),
+      };
+    } catch (e) {
+      throw new HttpError(422, e instanceof Error ? e.message : 'Invalid CSV file.');
+    }
+    return res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+function startSession(req: Request, res: Response, userId: number, payload: unknown) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  store.createSession(digest(token), userId, Date.now() + SESSION_SECONDS * 1000);
+  const isHttps = req.secure || req.get('x-forwarded-proto') === 'https' || process.env.NS_SECURE_COOKIES === '1';
+  res.cookie('ns_session', token, {
+    maxAge: SESSION_SECONDS * 1000,
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+  });
+  return res.json(payload);
+}
+
+app.post('/api/v1/register', async (req, res, next) => {
+  try {
+    const d = parseBody(RegisterSchema, req.body);
+    if (store.findUserByEmail(d.email)) {
+      throw new HttpError(409, 'That email is already registered.');
+    }
+    const passwordHash = await bcrypt.hash(d.password, 10);
+    const user = store.createUser(d.email, d.name, d.role, passwordHash);
+    return startSession(req, res, user.id, { id: user.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/v1/login', async (req, res, next) => {
+  try {
+    const d = parseBody(LoginSchema, req.body);
+    const key = `${req.ip ?? 'local'}|${d.email.toLowerCase()}`;
+    const cutoff = Date.now() - 300_000;
+    const recent = (failures.get(key) ?? []).filter((t) => t > cutoff);
+    failures.set(key, recent);
+    if (recent.length >= 5) {
+      throw new HttpError(429, 'Too many attempts. Try again in a few minutes.');
+    }
+    const u = store.findUserByEmail(d.email);
+    const ok = u ? await bcrypt.compare(d.password, u.passwordHash) : false;
+    if (!u || !ok) {
+      recent.push(Date.now());
+      failures.set(key, recent);
+      throw new HttpError(401, 'Email or password is incorrect.');
+    }
+    failures.delete(key);
+    return startSession(req, res, u.id, { id: u.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/v1/logout', requireSignedIn, (req: AuthedRequest, res) => {
+  const token = typeof req.cookies?.ns_session === 'string' ? req.cookies.ns_session : '';
+  if (token) store.deleteSession(digest(token));
+  const isHttps = req.secure || req.get('x-forwarded-proto') === 'https' || process.env.NS_SECURE_COOKIES === '1';
+  res.clearCookie('ns_session', {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+  });
+  return res.json({ ok: true });
+});
+
+app.get('/api/v1/me', requireSignedIn, (req: AuthedRequest, res) => {
+  const u = req.user!;
+  const patients =
+    u.role === 'patient'
+      ? [publicUser(u)]
+      : store.getPatientsForMember(u.id).map(publicUser);
+  return res.json({ user: publicUser(u), patients });
+});
+
+app.delete('/api/v1/me', requireSignedIn, async (req: AuthedRequest, res, next) => {
+  try {
+    const u = req.user!;
+    const pw = typeof req.body?.password === 'string' ? req.body.password : '';
+    const ok = await bcrypt.compare(pw, u.passwordHash);
+    if (!ok) {
+      throw new HttpError(403, 'Password is incorrect.');
+    }
+    store.deleteUser(u.id);
+    return res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/v1/patients/:pid/overview', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const u = req.user!;
+    const role = requireAccess(u, pid);
+    const kinds = role === 'patient' ? ALL_KINDS : READ[role];
+    const records = loadRecords(pid, kinds);
+    const plan = store.getSafetyPlan(pid);
+
+    const data: Record<string, unknown> = {
+      role,
+      records,
+      safety_plan: plan ?? { emergency_number: '112', notes: '' },
+      monitoring: {
+        active: false,
+        reason: 'No monitoring device is connected. NeuroSentinel provides diary and EEG signal screening summaries only.',
+      },
+      forecast: {
+        available: true,
+        reason: 'Informational summary of logged diary risk factors — not a clinical seizure prediction.',
+      },
+    };
+
+    if (role !== 'caregiver') {
+      data.patterns = analysePatterns(
+        records.filter((r) => r.kind === 'seizure'),
+        records.filter((r) => r.kind === 'sleep'),
+      );
+    }
+
+    if (role === 'patient') {
+      data.members = store.getMembers(pid).map(publicUser);
+      data.audit = store.getRecentAudits(pid, 30);
+    } else {
+      audit(pid, u, 'viewed records');
+    }
+
+    return res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/v1/patients/:pid/records', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const u = req.user!;
+    const role = requireAccess(u, pid);
+    const d = parseBody(NewRecordSchema, req.body);
+
+    if (!WRITE[role].has(d.kind)) {
+      throw new HttpError(403, 'Your role cannot add this record.');
+    }
+
+    const cleanBody = KIND_SCHEMAS[d.kind].parse(d.body) as Record<string, unknown>;
+    if (d.kind === 'dose') {
+      const medId = Number(cleanBody.medication_id);
+      const med = store.getRecord(pid, medId);
+      if (!med || med.kind !== 'medication') {
+        throw new HttpError(422, 'Unknown medication.');
+      }
+    }
+
+    if (d.client_id) {
+      const existing = store.findRecordByClientId(pid, d.client_id);
+      if (existing) {
+        return res.json({ id: existing.id, duplicate: true });
+      }
+    }
+
+    const rec = store.createRecord(
+      pid,
+      d.kind,
+      d.occurred_at,
+      cleanBody,
+      u.id,
+      role,
+      d.client_id ?? null,
+    );
+    audit(pid, u, `added ${d.kind}`);
+    return res.status(201).json({ id: rec.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/v1/patients/:pid/records/:rid', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const rid = parseIntParam(req.params.rid);
+    const u = req.user!;
+    ownerOnly(u, pid);
+    const row = store.getRecord(pid, rid);
+    if (!row) {
+      throw new HttpError(404, 'Not found.');
+    }
+    store.deleteRecord(rid);
+    audit(pid, u, `deleted ${row.kind}`);
+    return res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/v1/patients/:pid/records/:rid/reviews', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const rid = parseIntParam(req.params.rid);
+    const u = req.user!;
+    const role = requireAccess(u, pid);
+    const rec = store.getRecord(pid, rid);
+    if (!rec) {
+      throw new HttpError(404, 'Not found.');
+    }
+
+    const d = parseBody(ReviewSchema, req.body);
+    if (rec.kind === 'alert') {
+      if (d.label !== 'confirmed') {
+        throw new HttpError(422, 'Alerts can only be acknowledged.');
+      }
+    } else if (rec.kind !== 'seizure' || role === 'caregiver') {
+      throw new HttpError(403, 'Your role cannot review this record.');
+    }
+
+    store.addReview(rid, u.id, role, d.label, nowIso());
+    audit(pid, u, rec.kind === 'alert' ? 'acknowledged an alert' : `labelled an event ${d.label}`);
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/v1/patients/:pid/members', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const u = req.user!;
+    ownerOnly(u, pid);
+    const d = parseBody(GrantSchema, req.body);
+    const member = store.findUserByEmail(d.email);
+    if (!member || member.role === 'patient') {
+      throw new HttpError(404, 'No caregiver or clinician account uses that email.');
+    }
+    store.addGrant(pid, member.id);
+    audit(pid, u, `gave access to ${member.name}`);
+    return res.status(201).json(publicUser(member));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/v1/patients/:pid/members/:mid', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const mid = parseIntParam(req.params.mid);
+    const u = req.user!;
+    ownerOnly(u, pid);
+    store.removeGrant(pid, mid);
+    audit(pid, u, 'removed access');
+    return res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/v1/patients/:pid/safety-plan', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const u = req.user!;
+    ownerOnly(u, pid);
+    const d = parseBody(SafetyPlanSchema, req.body);
+    store.setSafetyPlan(pid, d);
+    audit(pid, u, 'updated the safety plan');
+    return res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post(
+  '/api/v1/patients/:pid/eeg',
+  requireSignedIn,
+  upload.single('file'),
+  (req: AuthedRequest, res, next) => {
+    try {
+      const pid = parseIntParam(req.params.pid);
+      const u = req.user!;
+      ownerOnly(u, pid);
+
+      if (!req.file) {
+        throw new HttpError(400, 'Choose a CSV file.');
+      }
+
+      const rate = Number(req.body?.rate);
+      if (!Number.isFinite(rate)) {
+        throw new HttpError(422, 'Sampling rate must be between 100 and 2000 Hz.');
+      }
+
+      const text = req.file.buffer.toString('utf8');
+      let result: Record<string, unknown>;
+      try {
+        const { names, data } = parseCsv(text);
+        const summary = summariseEeg(names, data, rate);
+        result = {
+          ...summary,
+          preview: previewEeg(data, rate),
+          filename: (req.file.originalname || 'recording.csv').slice(0, 100),
+        };
+      } catch (e) {
+        throw new HttpError(422, e instanceof Error ? e.message : 'Invalid CSV file.');
+      }
+
+      const rec = store.createRecord(pid, 'eeg', nowIso(), result, pid, 'patient', null);
+      audit(pid, u, 'imported an EEG file');
+      return res.status(201).json({ id: rec.id });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get('/api/v1/patients/:pid/export', requireSignedIn, (req: AuthedRequest, res, next) => {
+  try {
+    const pid = parseIntParam(req.params.pid);
+    const u = req.user!;
+    ownerOnly(u, pid);
+    const plan = store.getSafetyPlan(pid) ?? null;
+    res.setHeader('Content-Disposition', 'attachment; filename=neurosentinel-export.json');
+    return res.json({
+      exported_at: nowIso(),
+      safety_plan: plan,
+      records: loadRecords(pid, ALL_KINDS),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.use('/api', (_req, _res, next) => {
+  next(new HttpError(404, 'Not found.'));
+});
+
+app.use(express.static(WEB_DIR));
+
+app.get('/', (_req, res) => {
+  res.sendFile(path.join(WEB_DIR, 'index.html'));
+});
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof ZodError) {
+    const msg = err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ');
+    return res.status(422).json({ error: msg });
+  }
+  if (err instanceof multer.MulterError) {
+    const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    return res.status(status).json({ error: err.message });
+  }
+  if (err instanceof HttpError) {
+    return res.status(err.status).json({ error: err.message });
+  }
+  console.error('Unhandled error:', err);
+  return res.status(500).json({ error: 'Something went wrong on the server.' });
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`NeuroSentinel listening on http://0.0.0.0:${PORT}`);
+});
