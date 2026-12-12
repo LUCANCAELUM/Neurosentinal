@@ -2,8 +2,6 @@
 
 Seizure diary and care-sharing web app. Release 0.1.
 
-> **Not a medical device.** NeuroSentinel does not detect, predict, diagnose or prevent seizures.
-> It does not call, text or notify anyone. In an emergency, call your local emergency number.
 
 ## Contents
 [Features](#features) · [Quick start](#quick-start) · [Using the app](#using-the-app) ·
