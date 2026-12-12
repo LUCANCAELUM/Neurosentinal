@@ -2603,6 +2603,14 @@ function logView() {
           medForm,
         );
       })(),
+    buildAdherenceAnalyticsCard({
+      records: data.records,
+      medications: of('medication'),
+      h,
+      card,
+      toast,
+      saveRecord,
+    }),
   ];
 }
 
@@ -2788,6 +2796,14 @@ function patternsView() {
           ),
       ),
     ),
+    buildAdherenceAnalyticsCard({
+      records: data.records,
+      medications: of('medication'),
+      h,
+      card,
+      toast,
+      saveRecord,
+    }),
     card('All logged seizure events', 'span-12', h('ul', { class: 'list' }, of('seizure').map(eventItem))),
   ];
 }
