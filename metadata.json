@@ -1,5 +1,5 @@
 {
   "name": "NeuroSentinel",
   "description": "Seizure diary and care-sharing web app. Records seizures, auras, sleep, medications, safety plans, patterns, and EEG CSV summaries.",
-  "requestFramePermissions": []
+  "requestFramePermissions": ["geolocation"]
 }

@@ -133,6 +133,21 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidEmergencyContact(data, patientId) {
+      return data.keys().hasAll(['id', 'patientId', 'name', 'relation', 'phone', 'whatsapp', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'patientId', 'name', 'relation', 'phone', 'whatsapp', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id.size() <= 64
+        && data.patientId is string && data.patientId == patientId && data.patientId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.relation is string && data.relation.size() >= 1 && data.relation.size() <= 48
+        && data.phone is string && data.phone.size() <= 24
+        && data.whatsapp is string && data.whatsapp.size() <= 24
+        && data.email is string && data.email.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------- Collections ----------
     match /users/{userId} {
       allow get: if isVerified() && isValidId(userId) && request.auth.uid == userId;
@@ -274,6 +289,29 @@ service cloud.firestore {
           && (isPatientOwner(patientId) || isGranted(patientId));
         allow update: if false;
         allow delete: if isValidId(patientId) && isValidId(auditId) && isPatientOwner(patientId);
+      }
+
+      match /emergencyContacts/{contactId} {
+        allow get: if isValidId(patientId) && isValidId(contactId) && (isPatientOwner(patientId) || isGranted(patientId));
+        allow list: if isValidId(patientId) && existing().patientId == patientId && (isPatientOwner(patientId) || isGranted(patientId));
+        allow create: if isValidId(patientId)
+          && isValidId(contactId)
+          && isPatientOwner(patientId)
+          && isValidEmergencyContact(incoming(), patientId)
+          && contactId == incoming().id
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/patients/$(patientId));
+        allow update: if isValidId(patientId)
+          && isValidId(contactId)
+          && isPatientOwner(patientId)
+          && isValidEmergencyContact(incoming(), patientId)
+          && incoming().id == existing().id
+          && incoming().patientId == existing().patientId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'relation', 'phone', 'whatsapp', 'email', 'updatedAt']);
+        allow delete: if isValidId(patientId) && isValidId(contactId) && isPatientOwner(patientId);
       }
     }
   }

@@ -44,19 +44,35 @@ export const MedicationSchema = z
   .object({
     name: z.string().trim().min(1).max(80),
     dose: z.string().trim().min(1).max(40),
+    schedule_times: z.array(z.string().regex(/^\d{2}:\d{2}$/)).max(8).optional(),
+    reminders_enabled: z.boolean().optional(),
   })
   .strict();
 
 export const DoseSchema = z
   .object({
-    medication_id: z.number().int(),
+    medication_id: z.union([z.number().int(), z.string().min(1).max(128)]),
     status: z.enum(['taken', 'missed']),
   })
   .strict();
 
 export const AlertSchema = z
   .object({
-    message: z.string().trim().max(300).optional().default(''),
+    message: z.string().trim().max(500).optional().default(''),
+    seizure_status: z.string().trim().max(80).optional(),
+    elapsed_seconds: z.number().int().min(0).max(86400).nullable().optional(),
+    gps: z
+      .object({
+        lat: z.number().min(-90).max(90),
+        lon: z.number().min(-180).max(180),
+        accuracy_m: z.number().min(0).max(100000).nullable().optional(),
+        source: z.string().trim().max(48).optional(),
+        maps_url: z.string().trim().max(240).optional(),
+      })
+      .optional(),
+    contacts_notified: z.array(z.string().trim().max(100)).max(20).optional(),
+    telemetry: z.record(z.string(), z.unknown()).optional(),
+    trigger: z.string().trim().max(48).optional(),
   })
   .strict();
 

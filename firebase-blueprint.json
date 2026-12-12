@@ -108,6 +108,23 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["patientId", "actorUid", "actor", "action", "createdAt"]
+    },
+    "EmergencyContact": {
+      "title": "EmergencyContact",
+      "description": "Relative or trusted person notified via Mobile SMS/Call and WhatsApp during SOS",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "relation": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "whatsapp": { "type": "string", "maxLength": 24 },
+        "email": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "patientId", "name", "relation", "phone", "whatsapp", "email", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -142,6 +159,10 @@
     "/patients/{patientId}/audits/{auditId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },
       "description": "Patient audit log entries"
+    },
+    "/patients/{patientId}/emergencyContacts/{contactId}": {
+      "schema": { "$ref": "#/entities/EmergencyContact" },
+      "description": "Relatives and trusted emergency contacts with Mobile and WhatsApp numbers"
     }
   }
 }

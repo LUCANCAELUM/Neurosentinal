@@ -163,7 +163,7 @@ app.use((req, res, next) => {
 app.use((req, _res, next) => {
   if (req.path.startsWith('/api/') && req.method !== 'GET' && req.method !== 'HEAD') {
     const isDeviceWebhook =
-      (req.path === '/api/v1/devices/telemetry' || req.path === '/api/v1/devices/lora') &&
+      req.path.startsWith('/api/v1/devices/') &&
       (Boolean(req.get('X-Device-Token')) || Boolean(req.get('Authorization')));
     if (!isDeviceWebhook && req.get('X-NS') !== '1') {
       return next(new HttpError(403, 'Missing request header.'));
@@ -209,13 +209,33 @@ app.post('/api/v1/eeg/analyse', upload.single('file'), (req, res, next) => {
   }
 });
 
-// Wearable device management & real-time telemetry ingestion (Bluetooth/LoRa/RF/Wi-Fi/Internet)
+// Universal monitoring device management & telemetry ingestion (Bluetooth / LoRa / RF Radio / Wi-Fi / SIM Data / Internet)
 const DeviceRegisterSchema = z
   .object({
     name: z.string().trim().min(1).max(80),
-    transport: z.enum(['bluetooth', 'lora', 'radio', 'wifi', 'internet']),
+    transport: z.enum(['bluetooth', 'lora', 'radio', 'wifi', 'sim', 'internet']),
+    category: z
+      .enum([
+        'eeg_headband',
+        'smartwatch',
+        'chest_patch',
+        'pacemaker',
+        'cardiac_monitor',
+        'bed_radar',
+        'lora_node',
+        'sim_tracker',
+        'rf_beacon',
+        'custom',
+      ])
+      .optional()
+      .default('custom'),
+    protocol: z.string().trim().max(48).nullable().optional().default(null),
     frequency_mhz: z.number().min(1).max(6000).nullable().optional().default(null),
     dev_eui: z.string().trim().max(64).nullable().optional().default(null),
+    sim_iccid: z.string().trim().max(32).nullable().optional().default(null),
+    sim_apn: z.string().trim().max(64).nullable().optional().default(null),
+    sim_carrier: z.string().trim().max(48).nullable().optional().default(null),
+    network_tech: z.string().trim().max(32).nullable().optional().default(null),
   })
   .strict();
 
@@ -232,13 +252,27 @@ app.post('/api/v1/devices', (req, res, next) => {
     const dev = deviceHub.registerDevice({
       name: d.name,
       transport: d.transport,
+      category: d.category,
+      protocol: d.protocol ?? null,
       frequencyMhz: d.frequency_mhz ?? null,
       devEui: d.dev_eui ?? null,
+      simIccid: d.sim_iccid ?? null,
+      simApn: d.sim_apn ?? null,
+      simCarrier: d.sim_carrier ?? null,
+      networkTech: d.network_tech ?? null,
     });
     const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const webhookPath =
+      d.transport === 'lora'
+        ? '/api/v1/devices/lora'
+        : d.transport === 'sim'
+          ? '/api/v1/devices/sim'
+          : d.transport === 'radio'
+            ? '/api/v1/devices/radio'
+            : '/api/v1/devices/telemetry';
     return res.status(201).json({
       device: dev,
-      webhook_url: `${baseUrl}/api/v1/devices/telemetry`,
+      webhook_url: `${baseUrl}${webhookPath}`,
     });
   } catch (err) {
     next(err);
@@ -255,7 +289,12 @@ app.delete('/api/v1/devices/:id', (req, res, next) => {
   }
 });
 
-function handleTelemetryIngest(req: Request, res: Response, next: NextFunction) {
+function handleTelemetryIngest(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  defaultTransport: 'bluetooth' | 'lora' | 'radio' | 'wifi' | 'sim' | 'internet' = 'wifi',
+) {
   try {
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -280,6 +319,7 @@ function handleTelemetryIngest(req: Request, res: Response, next: NextFunction) 
       device ?? null,
       body as Record<string, unknown>,
       req.get('X-NS') === '1' && body.source === 'browser_hardware' ? 'browser_hardware' : 'http_webhook',
+      defaultTransport,
     );
     return res.status(201).json({ packet });
   } catch (err) {
@@ -287,8 +327,11 @@ function handleTelemetryIngest(req: Request, res: Response, next: NextFunction) 
   }
 }
 
-app.post('/api/v1/devices/telemetry', handleTelemetryIngest);
-app.post('/api/v1/devices/lora', handleTelemetryIngest);
+app.post('/api/v1/devices/telemetry', (req, res, next) => handleTelemetryIngest(req, res, next, 'wifi'));
+app.post('/api/v1/devices/lora', (req, res, next) => handleTelemetryIngest(req, res, next, 'lora'));
+app.post('/api/v1/devices/sim', (req, res, next) => handleTelemetryIngest(req, res, next, 'sim'));
+app.post('/api/v1/devices/radio', (req, res, next) => handleTelemetryIngest(req, res, next, 'radio'));
+app.post('/api/v1/devices/ingest', (req, res, next) => handleTelemetryIngest(req, res, next, 'internet'));
 
 app.get('/api/v1/devices/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -636,6 +679,8 @@ app.use('/api', (_req, _res, next) => {
 });
 
 app.use('/vendor/three', express.static(path.join(process.cwd(), 'node_modules', 'three')));
+app.use('/vendor/d3', express.static(path.join(process.cwd(), 'node_modules', 'd3')));
+app.use('/vendor/jspdf', express.static(path.join(process.cwd(), 'node_modules', 'jspdf')));
 app.use(express.static(WEB_DIR));
 
 app.get('/', (_req, res) => {

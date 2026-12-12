@@ -298,6 +298,14 @@ function detectTransients(x: number[], rate: number): { count: number; perMinute
   };
 }
 
+const BAND_WIDTHS: Record<string, number> = {
+  delta: 3.5,
+  theta: 4.0,
+  alpha: 5.0,
+  beta: 17.0,
+  gamma: 15.0,
+};
+
 export function summariseEeg(names: string[], data: number[][], rate: number) {
   if (!Number.isFinite(rate) || rate < 100 || rate > 2000) {
     throw new Error('Sampling rate must be between 100 and 2000 Hz.');
@@ -308,6 +316,9 @@ export function summariseEeg(names: string[], data: number[][], rate: number) {
   }
 
   const totalPowers: number[] = [];
+  let psdFreqs: number[] = [];
+  let psdAccum: Float64Array | null = null;
+  let psdChannelCount = 0;
 
   const channels = names.map((name, idx) => {
     const x = data[idx];
@@ -343,27 +354,47 @@ export function summariseEeg(names: string[], data: number[][], rate: number) {
     }
 
     let bands: Record<string, number> | null = null;
+    let bandDensity: Record<string, number> | null = null;
     let slowingRatio: number | null = null;
     let transients = { count: 0, perMinute: 0 };
     const screeningFlags: string[] = [];
 
     if (!problems.some((p) => p.startsWith('flat'))) {
       const { freqs, psd } = welchPsd(x, rate, Math.floor(rate * 2));
+      const df = freqs.length > 1 ? freqs[1] - freqs[0] : 0.5;
+      if (!psdAccum) {
+        psdFreqs = freqs;
+        psdAccum = new Float64Array(psd.length);
+      }
+      if (psd.length === psdAccum.length) {
+        for (let k = 0; k < psd.length; k++) {
+          psdAccum[k] += psd[k];
+        }
+        psdChannelCount++;
+      }
+
       const power: Record<string, number> = {};
+      const density: Record<string, number> = {};
       let total = 0;
       for (const [band, [lo, hi]] of Object.entries(BANDS)) {
         let bandSum = 0;
+        let binCount = 0;
         for (let k = 0; k < freqs.length; k++) {
           if (freqs[k] >= lo && freqs[k] < hi) {
             bandSum += psd[k];
+            binCount++;
           }
         }
-        power[band] = bandSum;
-        total += bandSum;
+        // Integrated band power (µV²) = sum(PSD * df), mean PSD (µV²/Hz) = bandSum / binCount
+        const integrated = bandSum * df;
+        power[band] = integrated;
+        density[band] = binCount > 0 ? Math.round((bandSum / binCount) * 1000) / 1000 : Math.round((integrated / (BAND_WIDTHS[band] || 1)) * 1000) / 1000;
+        total += integrated;
       }
       if (total > 0) {
         totalPowers.push(total);
         bands = {};
+        bandDensity = density;
         for (const [band, val] of Object.entries(power)) {
           bands[band] = Math.round((100 * val * 10) / total) / 10;
         }
@@ -385,6 +416,7 @@ export function summariseEeg(names: string[], data: number[][], rate: number) {
       name,
       quality_problems: problems,
       relative_band_power: bands,
+      band_density_uv2_hz: bandDensity,
       slowing_ratio: slowingRatio,
       transient_candidates: transients.count,
       transients_per_min: transients.perMinute,
@@ -401,10 +433,24 @@ export function summariseEeg(names: string[], data: number[][], rate: number) {
     }
   }
 
+  const psdSpectrum: Array<{ hz: number; psd: number }> = [];
+  if (psdAccum && psdChannelCount > 0) {
+    for (let k = 0; k < psdFreqs.length; k++) {
+      const f = psdFreqs[k];
+      if (f >= 0.5 && f <= 32) {
+        psdSpectrum.push({
+          hz: Math.round(f * 100) / 100,
+          psd: Math.round((psdAccum[k] / psdChannelCount) * 1000) / 1000,
+        });
+      }
+    }
+  }
+
   return {
     rate_hz: rate,
     seconds: Math.round((numSamples / rate) * 10) / 10,
     asymmetry_pct: asymmetryPct,
+    psd_spectrum: psdSpectrum,
     channels,
   };
 }

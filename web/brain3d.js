@@ -1,14 +1,12 @@
-// Hyper-intriguing anatomical 3D Brain Observatory & Multi-Planar Slice Renderer
+// Futuristic Holographic 3D Brain Observatory & Multi-Planar Slice Renderer
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-// Pre-allocated scratch objects (zero GC in render loop)
 const _v3 = new THREE.Vector3();
 const _v3b = new THREE.Vector3();
 const _color = new THREE.Color();
 
-// Standard 10-20 EEG electrode coordinates in normalized brain space
 export const ELECTRODE_SPECS = [
   { id: 'Fp1', lobe: 'Left Prefrontal', pos: [-0.46, 0.42, 1.32] },
   { id: 'Fp2', lobe: 'Right Prefrontal', pos: [0.46, 0.42, 1.32] },
@@ -26,11 +24,19 @@ export const ELECTRODE_SPECS = [
   { id: 'O2', lobe: 'Right Occipital', pos: [0.44, 0.24, -1.36] },
 ];
 
+const CONNECTIVITY_PAIRS = [
+  ['Fp1', 'F3'], ['F3', 'C3'], ['C3', 'P3'], ['P3', 'O1'],
+  ['Fp1', 'F7'], ['F7', 'T3'], ['T3', 'O1'],
+  ['Fp2', 'F4'], ['F4', 'C4'], ['C4', 'P4'], ['P4', 'O2'],
+  ['Fp2', 'F8'], ['F8', 'T4'], ['T4', 'O2'],
+  ['C3', 'C4'], ['T3', 'T4'], ['Fp1', 'Fp2'], ['O1', 'O2'],
+];
+
 const CAMERA_PRESETS = {
-  perspective: { pos: [2.75, 1.15, 3.35], target: [0, 0.05, 0] },
-  sagittal: { pos: [4.25, 0.25, 0.05], target: [0, 0.05, 0] },
-  coronal: { pos: [0.02, 0.25, 4.25], target: [0, 0.05, 0] },
-  axial: { pos: [0.02, 4.35, 0.05], target: [0, 0.0, 0] },
+  perspective: { pos: [2.75, 1.15, 3.45], target: [0, 0.05, 0] },
+  sagittal: { pos: [4.35, 0.22, 0.05], target: [0, 0.05, 0] },
+  coronal: { pos: [0.02, 0.22, 4.35], target: [0, 0.05, 0] },
+  axial: { pos: [0.02, 4.45, 0.05], target: [0, 0.0, 0] },
 };
 
 function detectSoftwareGl() {
@@ -48,18 +54,14 @@ function detectSoftwareGl() {
   }
 }
 
-// Deterministic 3D trigonometric ridge field for realistic gyri & sulci
 function gyriField(x, y, z) {
   const n1 = Math.sin(x * 7.8 + Math.cos(z * 6.4)) * Math.cos(y * 7.2 + Math.sin(x * 5.1));
   const n2 = Math.sin(z * 11.4 + y * 9.3) * Math.cos(x * 10.6 - z * 7.8) * 0.55;
   const n3 = Math.cos((x + y + z) * 15.2) * 0.22;
-  // Ridge folding: abs creates crisp narrow sulci grooves and rounded gyri crowns
-  const raw = n1 + n2 + n3;
-  return 1.0 - Math.abs(raw) * 1.15;
+  return 1.0 - Math.abs(n1 + n2 + n3) * 1.15;
 }
 
 function buildHemisphereGeometry(sideSign) {
-  // sideSign: -1 for Left hemisphere, +1 for Right hemisphere
   const geo = new THREE.IcosahedronGeometry(1.0, 5);
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
@@ -69,38 +71,27 @@ function buildHemisphereGeometry(sideSign) {
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    // Sculpt anatomical cerebral silhouette
-    // Elongate anterior-posterior (Z), narrow slightly at frontal pole (+Z)
     const frontalTaper = z > 0 ? 1.0 - 0.18 * Math.pow(z, 1.4) : 1.0 - 0.1 * Math.pow(-z, 1.5);
     x *= 0.62 * frontalTaper;
     y *= 0.86;
     z *= 1.38;
 
-    // Flatten medial longitudinal wall facing the interhemispheric fissure
     const medialSide = x * sideSign < 0;
-    if (medialSide) {
-      x *= 0.22;
-    }
+    if (medialSide) x *= 0.22;
 
-    // Temporal lobe protrusion ventro-laterally
     const tempMask = Math.exp(-Math.pow((z - 0.08) / 0.55, 2)) * Math.exp(-Math.pow((y + 0.36) / 0.35, 2));
     if (!medialSide) {
       x += sideSign * tempMask * 0.24;
       y -= tempMask * 0.12;
     }
 
-    // Sylvian fissure indentation above temporal lobe
     const sylvianMask = Math.exp(-Math.pow((z - 0.22) / 0.45, 2)) * Math.exp(-Math.pow((y + 0.08) / 0.14, 2));
-    if (!medialSide) {
-      x -= sideSign * sylvianMask * 0.11;
-    }
+    if (!medialSide) x -= sideSign * sylvianMask * 0.11;
 
-    // Ventral base flattening above cerebellum in occipital zone
     if (z < -0.25 && y < -0.15) {
       y = -0.15 + (y + 0.15) * 0.45;
     }
 
-    // Gyri/sulci cortical folding displacement
     const fold = gyriField(x * 1.45, y * 1.45, z * 1.25);
     const foldStrength = medialSide ? 0.015 : 0.052;
     _v3.set(x, y, z).normalize();
@@ -108,13 +99,10 @@ function buildHemisphereGeometry(sideSign) {
     y += _v3.y * fold * foldStrength;
     z += _v3.z * fold * foldStrength;
 
-    // Offset hemisphere laterally from midline fissure
     x += sideSign * 0.34;
     y += 0.18;
 
     pos.setXYZ(i, x, y, z);
-
-    // Subtle vertex ambient occlusion in sulci grooves
     const ao = THREE.MathUtils.clamp(0.45 + fold * 0.45, 0.25, 1.0);
     colors[i * 3] = ao;
     colors[i * 3 + 1] = ao;
@@ -133,7 +121,6 @@ function buildCerebellumGeometry(sideSign) {
     let x = pos.getX(i) * 1.05;
     let y = pos.getY(i) * 0.72;
     let z = pos.getZ(i) * 0.92;
-    // Fine horizontal cerebellar folia striations
     const folia = Math.sin(y * 36.0 + z * 8.0) * 0.02;
     x += folia * sideSign;
     z += folia;
@@ -147,10 +134,10 @@ function buildBrainstemGeometry() {
   const pts = [
     new THREE.Vector2(0.01, -1.18),
     new THREE.Vector2(0.11, -1.08),
-    new THREE.Vector2(0.14, -0.82), // Medulla
-    new THREE.Vector2(0.22, -0.52), // Pons bulge
+    new THREE.Vector2(0.14, -0.82),
+    new THREE.Vector2(0.22, -0.52),
     new THREE.Vector2(0.19, -0.28),
-    new THREE.Vector2(0.24, -0.05), // Midbrain / thalamus junction
+    new THREE.Vector2(0.24, -0.05),
     new THREE.Vector2(0.01, 0.02),
   ];
   const geo = new THREE.LatheGeometry(pts, 28);
@@ -165,14 +152,13 @@ function createCorticalTexture(renderer) {
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#0d2638';
+  ctx.fillStyle = '#091f30';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Fine vascular micro-capillary & gyral shading pattern
-  for (let i = 0; i < 90; i++) {
-    const x0 = ((i * 73) % 256);
-    const y0 = ((i * 137) % 256);
-    ctx.strokeStyle = i % 3 === 0 ? 'rgba(56, 189, 248, 0.14)' : 'rgba(16, 185, 129, 0.10)';
+  for (let i = 0; i < 110; i++) {
+    const x0 = (i * 73) % 256;
+    const y0 = (i * 137) % 256;
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(34, 211, 238, 0.22)' : 'rgba(16, 185, 129, 0.14)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
@@ -194,7 +180,7 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   const height = Math.max(260, containerEl.clientHeight || 440);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x060b12, 0.045);
+  scene.fog = new THREE.FogExp2(0x040914, 0.042);
 
   const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
   camera.position.set(...CAMERA_PRESETS.perspective.pos);
@@ -206,35 +192,37 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 1.24;
   renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(width, height);
 
-  // Preserve any existing DOM HUD overlays inside containerEl while mounting canvas cleanly behind them
   const existingCanvas = containerEl.querySelector('canvas.brain-webgl-canvas');
   if (existingCanvas) existingCanvas.remove();
   renderer.domElement.className = 'brain-webgl-canvas';
   containerEl.prepend(renderer.domElement);
 
-  // Procedural studio reflections
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = envTex;
   pmrem.dispose();
 
-  // Three-point clinical studio lighting
-  const hemiLight = new THREE.HemisphereLight(0x38bdf8, 0x082f49, 1.35);
+  // Futuristic neon-clinical studio lighting
+  const hemiLight = new THREE.HemisphereLight(0x38bdf8, 0x051c2e, 1.45);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xe0f2fe, 2.4);
+  const keyLight = new THREE.DirectionalLight(0xe0f2fe, 2.5);
   keyLight.position.set(4.5, 6.0, 4.0);
   scene.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0x06b6d4, 2.0);
-  rimLight.position.set(-4.5, 1.5, -4.5);
+  const rimLight = new THREE.DirectionalLight(0x22d3ee, 2.4);
+  rimLight.position.set(-4.5, 1.8, -4.5);
   scene.add(rimLight);
 
-  const focalLight = new THREE.PointLight(0x10b981, 2.2, 6.0);
+  const backMagenta = new THREE.DirectionalLight(0x818cf8, 1.35);
+  backMagenta.position.set(0, -3.5, -4.0);
+  scene.add(backMagenta);
+
+  const focalLight = new THREE.PointLight(0x10b981, 2.5, 6.5);
   focalLight.position.set(-0.9, 0.3, 0.5);
   scene.add(focalLight);
 
@@ -242,68 +230,78 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   controls.enableDamping = !isSoftwareGl;
   controls.dampingFactor = 0.06;
   controls.enablePan = false;
-  controls.minDistance = 2.4;
-  controls.maxDistance = 7.5;
+  controls.minDistance = 2.3;
+  controls.maxDistance = 7.6;
   controls.target.set(...CAMERA_PRESETS.perspective.target);
 
-  // Camera transition state
   let camAnim = null;
   controls.addEventListener('start', () => {
-    camAnim = null; // User drag overrides preset animation immediately
+    camAnim = null;
   });
 
-  // Shared shader uniforms for cortical heatmap & pulse wave
   const shaderUniforms = {
     uTime: { value: 0 },
     uHotspot: { value: new THREE.Vector3(-0.95, 0.18, 0.25) },
     uRisk: { value: initialOptions.riskLevel ?? 0.22 },
-    uWaveSpeed: { value: 2.2 },
+    uWaveSpeed: { value: 2.3 },
     uBaseColor: { value: new THREE.Color(0x0ea5e9) },
     uMidColor: { value: new THREE.Color(0xf59e0b) },
     uAlertColor: { value: new THREE.Color(0xf43f5e) },
+    uHoloRim: { value: new THREE.Color(0x22d3ee) },
   };
 
   const corticalTex = createCorticalTexture(renderer);
 
   const cortexMat = new THREE.MeshPhysicalMaterial({
-    color: 0x164e63,
-    emissive: 0x082f49,
-    emissiveIntensity: 0.45,
+    color: 0x0f3b52,
+    emissive: 0x062338,
+    emissiveIntensity: 0.48,
     map: corticalTex,
     vertexColors: true,
-    roughness: 0.28,
-    metalness: 0.12,
-    clearcoat: 0.72,
-    clearcoatRoughness: 0.18,
-    sheen: 0.6,
-    sheenColor: new THREE.Color(0x38bdf8),
+    roughness: 0.22,
+    metalness: 0.18,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.14,
+    sheen: 0.75,
+    sheenColor: new THREE.Color(0x22d3ee),
     transparent: true,
-    opacity: 0.90,
+    opacity: 0.88,
   });
 
   cortexMat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, shaderUniforms);
     shader.vertexShader =
-      `varying vec3 vBrainPos;\n` +
+      `varying vec3 vBrainPos;\nvarying vec3 vHoloNormal;\nvarying vec3 vHoloViewDir;\n` +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
-        `#include <begin_vertex>\nvBrainPos = position;`,
+        `#include <begin_vertex>\nvBrainPos = position;\nvec4 holoMv = modelViewMatrix * vec4(position, 1.0);\nvHoloViewDir = normalize(-holoMv.xyz);\nvHoloNormal = normalize(normalMatrix * normal);`,
       );
 
     shader.fragmentShader =
-      `varying vec3 vBrainPos;\nuniform float uTime;\nuniform vec3 uHotspot;\nuniform float uRisk;\nuniform float uWaveSpeed;\nuniform vec3 uBaseColor;\nuniform vec3 uMidColor;\nuniform vec3 uAlertColor;\n` +
+      `varying vec3 vBrainPos;\nvarying vec3 vHoloNormal;\nvarying vec3 vHoloViewDir;\nuniform float uTime;\nuniform vec3 uHotspot;\nuniform float uRisk;\nuniform float uWaveSpeed;\nuniform vec3 uBaseColor;\nuniform vec3 uMidColor;\nuniform vec3 uAlertColor;\nuniform vec3 uHoloRim;\n` +
       shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         float dHot = distance(vBrainPos, uHotspot);
         float spread = mix(0.45, 1.15, uRisk);
         float heat = exp(- (dHot * dHot) / (spread * spread * 0.55));
-        float wave = 0.5 + 0.5 * sin(dHot * 10.5 - uTime * uWaveSpeed * (1.0 + uRisk * 1.4));
+        float wave = 0.5 + 0.5 * sin(dHot * 11.0 - uTime * uWaveSpeed * (1.0 + uRisk * 1.4));
         float sulciMask = smoothstep(0.32, 0.85, vColor.r);
         vec3 thermal = mix(uBaseColor * 0.35, uMidColor, smoothstep(0.22, 0.62, heat));
         thermal = mix(thermal, uAlertColor, smoothstep(0.55, 0.95, heat * (0.55 + 0.65 * uRisk)));
         float pulseGlow = heat * (0.45 + 0.55 * wave) * (0.45 + uRisk * 1.15);
-        totalEmissiveRadiance += thermal * (0.28 + pulseGlow) + uBaseColor * (1.0 - sulciMask) * 0.22;`,
+
+        // Volumetric Fresnel holographic rim
+        float fresnel = pow(1.0 - clamp(abs(dot(normalize(vHoloNormal), normalize(vHoloViewDir))), 0.0, 1.0), 2.35);
+        // Sweeping volumetric horizontal MRI laser plane
+        float scanY = sin(uTime * 1.1) * 1.05;
+        float scanBeam = exp(-pow((vBrainPos.y - scanY) * 13.0, 2.0));
+
+        totalEmissiveRadiance +=
+          thermal * (0.28 + pulseGlow) +
+          uBaseColor * (1.0 - sulciMask) * 0.24 +
+          uHoloRim * fresnel * 0.72 +
+          uHoloRim * scanBeam * 0.55;`,
       );
   };
 
@@ -317,27 +315,28 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   const rightMesh = new THREE.Mesh(rightGeo, cortexMat);
   brainGroup.add(leftMesh, rightMesh);
 
-  // Outer Holographic Wireframe Contour (BioSync & Full Analysis style)
+  // Outer Holographic Wireframe Shell
   const wireMat = new THREE.MeshBasicMaterial({
     color: 0x22d3ee,
     wireframe: true,
     transparent: true,
-    opacity: initialOptions.wireframe ? 0.26 : 0.08,
+    opacity: initialOptions.wireframe ? 0.30 : 0.11,
+    blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const leftWire = new THREE.Mesh(leftGeo, wireMat);
   const rightWire = new THREE.Mesh(rightGeo, wireMat);
-  leftWire.scale.setScalar(1.015);
-  rightWire.scale.setScalar(1.015);
+  leftWire.scale.setScalar(1.018);
+  rightWire.scale.setScalar(1.018);
   brainGroup.add(leftWire, rightWire);
 
-  // Cerebellum & Brainstem (distinct roughness/finish)
+  // Cerebellum & Brainstem
   const cerebellumMat = new THREE.MeshStandardMaterial({
     color: 0x0f766e,
-    emissive: 0x042f2e,
-    emissiveIntensity: 0.45,
-    roughness: 0.55,
-    metalness: 0.08,
+    emissive: 0x064e3b,
+    emissiveIntensity: 0.52,
+    roughness: 0.45,
+    metalness: 0.16,
     transparent: true,
     opacity: 0.88,
   });
@@ -346,16 +345,34 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   const brainstem = new THREE.Mesh(buildBrainstemGeometry(), cerebellumMat);
   brainGroup.add(cerebLeft, cerebRight, brainstem);
 
-  // Deep White-Matter Tractography Fibers (curved neural arcs inside hemispheres)
+  // Deep White-Matter Tractography Fibers + Traveling Synaptic Pulses
   const tractGroup = new THREE.Group();
   const tractMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.48,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
+  const tractCurves = [];
   const tractGeos = [];
+  const pulseGeo = new THREE.SphereGeometry(0.025, 8, 8);
+  const pulseMatCyan = new THREE.MeshBasicMaterial({
+    color: 0x67e8f9,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const pulseMatAmber = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const tractPulses = [];
+
   for (let i = 0; i < 14; i++) {
     const t = (i / 13) * 2 - 1;
     const zStart = t * 0.95;
@@ -366,26 +383,32 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
       new THREE.Vector3(0.25, 0.46 - Math.abs(t) * 0.12, zStart * 0.85),
       new THREE.Vector3(0.65, -0.05 + Math.abs(t) * 0.1, zStart),
     ]);
-    const tube = new THREE.TubeGeometry(curve, 24, 0.012, 6, false);
+    const tube = new THREE.TubeGeometry(curve, 24, 0.011, 6, false);
+    tractCurves.push(curve);
     tractGeos.push(tube);
     tractGroup.add(new THREE.Mesh(tube, tractMat));
+
+    const pulseMesh = new THREE.Mesh(pulseGeo, i % 4 === 0 ? pulseMatAmber : pulseMatCyan);
+    tractGroup.add(pulseMesh);
+    tractPulses.push({ mesh: pulseMesh, curve, phase: (i * 0.27) % 1, speed: 0.28 + (i % 3) * 0.09 });
   }
   brainGroup.add(tractGroup);
 
-  // Synaptic Neural Particle Cloud
-  const particleCount = 320;
+  // Synaptic Neural Particle Cloud + Ambient Holo-Dust Field
+  const particleCount = 380;
   const particleGeo = new THREE.BufferGeometry();
   const pPos = new Float32Array(particleCount * 3);
   const pCol = new Float32Array(particleCount * 3);
   for (let i = 0; i < particleCount; i++) {
     const theta = ((i * 137.5) % 360) * (Math.PI / 180);
     const phi = Math.acos(1 - (2 * (i + 0.5)) / particleCount);
-    const r = 0.68 + ((i * 29) % 100) / 220;
-    pPos[i * 3] = r * Math.sin(phi) * Math.cos(theta) * 0.88;
-    pPos[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta) * 0.76 + 0.15;
-    pPos[i * 3 + 2] = r * Math.cos(phi) * 1.15;
+    const isOuterDust = i >= 300;
+    const r = isOuterDust ? 1.85 + ((i * 19) % 100) / 85 : 0.68 + ((i * 29) % 100) / 220;
+    pPos[i * 3] = r * Math.sin(phi) * Math.cos(theta) * (isOuterDust ? 1.0 : 0.88);
+    pPos[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta) * (isOuterDust ? 0.9 : 0.76) + 0.12;
+    pPos[i * 3 + 2] = r * Math.cos(phi) * (isOuterDust ? 1.0 : 1.15);
 
-    _color.setHex(i % 5 === 0 ? 0xf59e0b : 0x22d3ee);
+    _color.setHex(i % 7 === 0 ? 0xf59e0b : i % 3 === 0 ? 0x818cf8 : 0x22d3ee);
     pCol[i * 3] = _color.r;
     pCol[i * 3 + 1] = _color.g;
     pCol[i * 3 + 2] = _color.b;
@@ -393,7 +416,7 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   particleGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
   particleGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
   const particleMat = new THREE.PointsMaterial({
-    size: 0.045,
+    size: 0.042,
     vertexColors: true,
     transparent: true,
     opacity: 0.85,
@@ -403,20 +426,29 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   const particleCloud = new THREE.Points(particleGeo, particleMat);
   brainGroup.add(particleCloud);
 
-  // 10-20 EEG Electrodes (interactive raycasting layer)
+  // 10-20 EEG Electrodes + Vertical Telemetry Stems + Inter-Electrode Connectivity Arcs
   const electrodesGroup = new THREE.Group();
   brainGroup.add(electrodesGroup);
-  const elCapGeo = new THREE.SphereGeometry(0.055, 16, 16);
-  const elHaloGeo = new THREE.RingGeometry(0.072, 0.095, 24);
+  const elCapGeo = new THREE.SphereGeometry(0.052, 16, 16);
+  const elHaloGeo = new THREE.RingGeometry(0.072, 0.098, 24);
+  const elStemGeo = new THREE.CylinderGeometry(0.004, 0.004, 0.14, 6);
+  const elStemMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.55,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
   const electrodeItems = [];
+  const specMap = new Map(ELECTRODE_SPECS.map((s) => [s.id, s]));
 
   for (const spec of ELECTRODE_SPECS) {
     const mat = new THREE.MeshStandardMaterial({
       color: 0x22d3ee,
       emissive: 0x06b6d4,
-      emissiveIntensity: 0.9,
-      roughness: 0.25,
-      metalness: 0.4,
+      emissiveIntensity: 1.05,
+      roughness: 0.2,
+      metalness: 0.5,
     });
     const cap = new THREE.Mesh(elCapGeo, mat);
     cap.position.set(...spec.pos);
@@ -427,50 +459,116 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
       color: 0x22d3ee,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.52,
       depthWrite: false,
     });
     const halo = new THREE.Mesh(elHaloGeo, haloMat);
     halo.position.copy(cap.position);
     halo.lookAt(cap.position.clone().multiplyScalar(2));
 
-    electrodesGroup.add(cap, halo);
+    const stem = new THREE.Mesh(elStemGeo, elStemMat);
+    _v3b.copy(cap.position).normalize();
+    stem.position.copy(cap.position).addScaledVector(_v3b, 0.07);
+    stem.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), _v3b);
+
+    electrodesGroup.add(cap, halo, stem);
     electrodeItems.push({ spec, cap, mat, halo, haloMat });
   }
 
-  // Holographic Base Scanner Rings (BrainMed+ aesthetic)
+  // Functional Cortical Connectivity Arcs between 10-20 nodes
+  const connArcMat = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.22,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const connArcGeos = [];
+  for (const [aId, bId] of CONNECTIVITY_PAIRS) {
+    const a = specMap.get(aId);
+    const b = specMap.get(bId);
+    if (!a || !b) continue;
+    const va = new THREE.Vector3(...a.pos);
+    const vb = new THREE.Vector3(...b.pos);
+    const mid = va.clone().add(vb).multiplyScalar(0.5);
+    mid.multiplyScalar(1.18);
+    const arc = new THREE.CatmullRomCurve3([va, mid, vb]);
+    const arcGeo = new THREE.TubeGeometry(arc, 14, 0.006, 5, false);
+    connArcGeos.push(arcGeo);
+    electrodesGroup.add(new THREE.Mesh(arcGeo, connArcMat));
+  }
+
+  // Futuristic 3D Gyroscopic Orbital Scanner Rings
+  const gimbalGroup = new THREE.Group();
+  scene.add(gimbalGroup);
+
+  const gimbalRing1Geo = new THREE.TorusGeometry(1.78, 0.008, 8, 120);
+  const gimbalRing2Geo = new THREE.TorusGeometry(1.96, 0.007, 8, 120, Math.PI * 1.35);
+  const gimbalMat1 = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.28,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const gimbalMat2 = new THREE.MeshBasicMaterial({
+    color: 0x818cf8,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const gimbalRing1 = new THREE.Mesh(gimbalRing1Geo, gimbalMat1);
+  gimbalRing1.rotation.set(Math.PI * 0.38, 0.2, 0);
+  const gimbalRing2 = new THREE.Mesh(gimbalRing2Geo, gimbalMat2);
+  gimbalRing2.rotation.set(-Math.PI * 0.34, -0.35, 0);
+  gimbalGroup.add(gimbalRing1, gimbalRing2);
+
+  // Holographic Base Scanner Rings & Emitter Beam Cone
   const baseGroup = new THREE.Group();
-  baseGroup.position.set(0, -1.24, 0);
+  baseGroup.position.set(0, -1.26, 0);
   scene.add(baseGroup);
 
-  const ringOuterGeo = new THREE.RingGeometry(1.55, 1.58, 96);
+  const ringOuterGeo = new THREE.RingGeometry(1.58, 1.62, 96);
   const ringOuterMat = new THREE.MeshBasicMaterial({
     color: 0x22d3ee,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.48,
     depthWrite: false,
   });
   const ringOuter = new THREE.Mesh(ringOuterGeo, ringOuterMat);
   ringOuter.rotation.x = Math.PI / 2;
 
-  const ringInnerGeo = new THREE.RingGeometry(1.12, 1.14, 72, 1, 0, Math.PI * 1.45);
+  const ringInnerGeo = new THREE.RingGeometry(1.12, 1.15, 72, 1, 0, Math.PI * 1.45);
   const ringInnerMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.35,
+    opacity: 0.40,
     depthWrite: false,
   });
   const ringInner = new THREE.Mesh(ringInnerGeo, ringInnerMat);
   ringInner.rotation.x = Math.PI / 2;
-  baseGroup.add(ringOuter, ringInner);
 
-  // Subtle Grid Horizon Ring
-  const gridHelper = new THREE.PolarGridHelper(2.4, 12, 4, 64, 0x0e7490, 0x083344);
-  gridHelper.position.y = -1.26;
+  const beamConeGeo = new THREE.CylinderGeometry(1.58, 0.78, 0.95, 48, 1, true);
+  const beamConeMat = new THREE.MeshBasicMaterial({
+    color: 0x0ea5e9,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.065,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const beamCone = new THREE.Mesh(beamConeGeo, beamConeMat);
+  beamCone.position.y = 0.47;
+
+  baseGroup.add(ringOuter, ringInner, beamCone);
+
+  const gridHelper = new THREE.PolarGridHelper(2.45, 16, 5, 72, 0x22d3ee, 0x083344);
+  gridHelper.position.y = -1.28;
   gridHelper.material.transparent = true;
-  gridHelper.material.opacity = 0.25;
+  gridHelper.material.opacity = 0.28;
   scene.add(gridHelper);
 
   // Raycaster for interactive electrode inspection
@@ -528,7 +626,6 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   };
   renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
-  // Animation loop with Software WebGL pacing
   let frameId = 0;
   let disposed = false;
   let autoRotate = true;
@@ -561,7 +658,6 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
     const t = clock.elapsedTime;
     shaderUniforms.uTime.value = t;
 
-    // Smooth camera preset interpolation
     if (camAnim) {
       const k = 5.5;
       camera.position.x = THREE.MathUtils.damp(camera.position.x, camAnim.pos[0], k, dt);
@@ -576,24 +672,37 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
     }
 
     if (autoRotate && !camAnim) {
-      brainGroup.rotation.y += dt * 0.16;
+      brainGroup.rotation.y += dt * 0.18;
     }
 
-    ringInner.rotation.z = t * 0.45;
-    ringOuter.rotation.z = -t * 0.15;
-    particleCloud.rotation.y = Math.sin(t * 0.25) * 0.05;
+    // Subtle levitation hover + orbital scanner ring rotation
+    brainGroup.position.y = Math.sin(t * 1.15) * 0.025;
+    ringInner.rotation.z = t * 0.5;
+    ringOuter.rotation.z = -t * 0.18;
+    gimbalRing1.rotation.z = t * 0.22;
+    gimbalRing2.rotation.z = -t * 0.30;
+    particleCloud.rotation.y = Math.sin(t * 0.25) * 0.08;
 
-    // Subtle breathing pulse on electrodes & focal light
+    // Traveling neural impulses along white-matter tracts
     const risk = shaderUniforms.uRisk.value;
-    focalLight.intensity = 1.6 + risk * 2.4 + Math.sin(t * (3.0 + risk * 4.0)) * 0.55;
+    const speedBoost = 1 + risk * 1.5;
+    for (let i = 0; i < tractPulses.length; i++) {
+      const tp = tractPulses[i];
+      const u = (tp.phase + t * tp.speed * speedBoost) % 1;
+      tp.curve.getPointAt(u, tp.mesh.position);
+    }
+
+    connArcMat.opacity = 0.18 + 0.12 * Math.sin(t * 2.4) + risk * 0.14;
+    focalLight.intensity = 1.8 + risk * 2.6 + Math.sin(t * (3.0 + risk * 4.0)) * 0.6;
+
     for (let i = 0; i < electrodeItems.length; i++) {
       const item = electrodeItems[i];
       const isHovered = item.spec.id === hoveredId;
       const metric = item.cap.userData.metric;
       const hasFlag = Boolean(metric?.screening_flags?.length || metric?.quality_problems?.length);
-      const pulse = isHovered ? 1.45 : hasFlag ? 1.15 + Math.sin(t * 6.0 + i) * 0.25 : 1.0 + Math.sin(t * 2.5 + i) * 0.08;
+      const pulse = isHovered ? 1.48 : hasFlag ? 1.18 + Math.sin(t * 6.0 + i) * 0.25 : 1.0 + Math.sin(t * 2.6 + i) * 0.09;
       item.cap.scale.setScalar(pulse);
-      item.halo.scale.setScalar(pulse * 1.12);
+      item.halo.scale.setScalar(pulse * 1.18);
     }
 
     controls.update();
@@ -640,9 +749,15 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
     setAutoRotate(enabled) {
       autoRotate = Boolean(enabled);
     },
+    setHoloGridVisible(visible) {
+      const vis = Boolean(visible);
+      gimbalGroup.visible = vis;
+      baseGroup.visible = vis;
+      gridHelper.visible = vis;
+    },
     setWireframe(enabled) {
-      wireMat.opacity = enabled ? 0.30 : 0.08;
-      cortexMat.opacity = enabled ? 0.42 : 0.90;
+      wireMat.opacity = enabled ? 0.34 : 0.11;
+      cortexMat.opacity = enabled ? 0.38 : 0.88;
     },
     setElectrodesVisible(visible) {
       electrodesGroup.visible = Boolean(visible);
@@ -663,7 +778,6 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
 
       for (const item of electrodeItems) {
         const key = item.spec.id.toUpperCase();
-        // Map T7/T8 aliases to T3/T4
         const alias = key === 'T3' ? 'T7' : key === 'T4' ? 'T8' : null;
         const m = byName.get(key) || (alias ? byName.get(alias) : null) || null;
         item.cap.userData.metric = m;
@@ -714,20 +828,33 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
       cerebRight.geometry.dispose();
       brainstem.geometry.dispose();
       tractGeos.forEach((g) => g.dispose());
-      particleGeo.dispose();
+      connArcGeos.forEach((g) => g.dispose());
+      pulseGeo.dispose();
       elCapGeo.dispose();
       elHaloGeo.dispose();
+      elStemGeo.dispose();
+      gimbalRing1Geo.dispose();
+      gimbalRing2Geo.dispose();
       ringOuterGeo.dispose();
       ringInnerGeo.dispose();
+      beamConeGeo.dispose();
+      particleGeo.dispose();
       corticalTex.dispose();
       envTex.dispose();
       cortexMat.dispose();
       wireMat.dispose();
       cerebellumMat.dispose();
       tractMat.dispose();
+      pulseMatCyan.dispose();
+      pulseMatAmber.dispose();
+      elStemMat.dispose();
+      connArcMat.dispose();
+      gimbalMat1.dispose();
+      gimbalMat2.dispose();
       particleMat.dispose();
       ringOuterMat.dispose();
       ringInnerMat.dispose();
+      beamConeMat.dispose();
       electrodeItems.forEach((e) => {
         e.mat.dispose();
         e.haloMat.dispose();
@@ -738,7 +865,6 @@ export function createBrainVisualizer(containerEl, initialOptions = {}) {
   };
 }
 
-// Render synchronized Sagittal / Coronal / Axial anatomical slice heatmaps (BioSync & Acme HFO style)
 export function drawMultiPlanarSlices(canvases, focus = [-0.5, 0.2, 0.2], riskLevel = 0.22) {
   const planes = [
     { key: 'sag', label: 'SAG', fx: (focus[2] || 0) * 0.45, fy: -(focus[1] || 0) * 0.45 },
@@ -762,24 +888,18 @@ export function drawMultiPlanarSlices(canvases, focus = [-0.5, 0.2, 0.2], riskLe
     const cx = size / 2;
     const cy = size / 2;
 
-    // Anatomical outer skull / cortical outline
     ctx.save();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.fillStyle = '#0c1629';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    if (p.key === 'sag') {
-      ctx.ellipse(cx, cy - 2, 32, 26, 0, 0, Math.PI * 2);
-    } else if (p.key === 'cor') {
-      ctx.ellipse(cx, cy - 2, 27, 30, 0, 0, Math.PI * 2);
-    } else {
-      ctx.ellipse(cx, cy, 26, 33, 0, 0, Math.PI * 2);
-    }
+    if (p.key === 'sag') ctx.ellipse(cx, cy - 2, 32, 26, 0, 0, Math.PI * 2);
+    else if (p.key === 'cor') ctx.ellipse(cx, cy - 2, 27, 30, 0, 0, Math.PI * 2);
+    else ctx.ellipse(cx, cy, 26, 33, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // Inner cortical gyri rings
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.28)';
     ctx.lineWidth = 1;
     for (let r = 0.52; r <= 0.85; r += 0.16) {
       ctx.beginPath();
@@ -787,7 +907,6 @@ export function drawMultiPlanarSlices(canvases, focus = [-0.5, 0.2, 0.2], riskLe
       ctx.stroke();
     }
 
-    // Midline fissure on COR / AXI
     if (p.key !== 'sag') {
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
       ctx.lineWidth = 2;
@@ -797,7 +916,6 @@ export function drawMultiPlanarSlices(canvases, focus = [-0.5, 0.2, 0.2], riskLe
       ctx.stroke();
     }
 
-    // Spectral thermal activity glow
     const hx = cx + p.fx * 28;
     const hy = cy + p.fy * 28;
     const grad = ctx.createRadialGradient(hx, hy, 1, hx, hy, 22);
@@ -810,15 +928,14 @@ export function drawMultiPlanarSlices(canvases, focus = [-0.5, 0.2, 0.2], riskLe
       grad.addColorStop(0.5, 'rgba(16, 185, 129, 0.45)');
       grad.addColorStop(1, 'rgba(6, 182, 212, 0)');
     } else {
-      grad.addColorStop(0, 'rgba(16, 185, 129, 0.82)');
-      grad.addColorStop(0.55, 'rgba(6, 182, 212, 0.4)');
+      grad.addColorStop(0, 'rgba(34, 211, 238, 0.82)');
+      grad.addColorStop(0.55, 'rgba(16, 185, 129, 0.4)');
       grad.addColorStop(1, 'rgba(6, 182, 212, 0)');
     }
     ctx.fillStyle = grad;
     ctx.fillRect(4, 4, size - 8, size - 8);
 
-    // Precision crosshairs
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
     ctx.setLineDash([2, 2]);
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -829,7 +946,6 @@ export function drawMultiPlanarSlices(canvases, focus = [-0.5, 0.2, 0.2], riskLe
     ctx.stroke();
     ctx.restore();
 
-    // Label
     ctx.fillStyle = '#94a3b8';
     ctx.font = '600 10px "JetBrains Mono", monospace';
     ctx.fillText(p.label, 7, 15);
