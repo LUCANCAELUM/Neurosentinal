@@ -1,4 +1,4 @@
-// Futuristic Holographic 3D Anatomical Heart & Live Heartbeat / Pacemaker Visualizer
+// Anatomically & Medically Accurate 3D Human Heart, Conduction System & Pacemaker Visualizer
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -6,11 +6,105 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 const _v3 = new THREE.Vector3();
 const _color = new THREE.Color();
 
-const HEART_CAMERA_PRESETS = {
+export const HEART_CAMERA_PRESETS = {
   anterior: { pos: [0.35, 0.35, 4.15], target: [0, -0.05, 0] },
   left_lateral: { pos: [3.85, 0.45, 1.15], target: [0, -0.05, 0] },
   superior: { pos: [0.1, 4.05, 1.35], target: [0, 0.1, 0] },
   pacemaker: { pos: [-2.85, 0.75, 2.75], target: [-0.25, 0.15, 0] },
+  posterior: { pos: [-0.15, 0.35, -4.15], target: [0, -0.05, 0] },
+};
+
+export const ANATOMICAL_CARDIAC_STRUCTURES = {
+  left_ventricle: {
+    name: 'Left Ventricle (Ventriculus Sinister)',
+    color: '#e11d48',
+    colorHex: 0xe11d48,
+    pressure: '120 / 80 mmHg (Systolic / Diastolic)',
+    saturation: '98% SaO2 (Oxygenated)',
+    function: 'Pumps oxygenated blood through aortic valve into systemic circulation; forms apex of heart angled 45° anterior-inferior-left.',
+    clinical: 'Myocardial infarction of anterior/lateral wall causes acute cardiogenic shock; chronic pressure overload causes concentric left ventricular hypertrophy (LVH).',
+  },
+  right_ventricle: {
+    name: 'Right Ventricle (Ventriculus Dexter)',
+    color: '#0284c7',
+    colorHex: 0x0284c7,
+    pressure: '25 / 5 mmHg',
+    saturation: '75% SvO2 (Deoxygenated)',
+    function: 'Receives deoxygenated blood from right atrium across tricuspid valve; pumps into low-resistance pulmonary circulation across pulmonary valve.',
+    clinical: 'Arrhythmogenic Right Ventricular Cardiomyopathy (ARVC) causes fibrofatty replacement and lethal ventricular tachycardia; pulmonary hypertension causes cor pulmonale.',
+  },
+  left_atrium: {
+    name: 'Left Atrium (Atrium Sinistrum)',
+    color: '#f43f5e',
+    colorHex: 0xf43f5e,
+    pressure: '8 – 10 mmHg',
+    saturation: '98% SaO2',
+    function: 'Receives freshly oxygenated blood from 4 pulmonary veins; Left Atrial Appendage (LAA) acts as decompression reservoir.',
+    clinical: 'In Atrial Fibrillation (AFib), stagnant flow in the LAA is the source of >90% of cardioembolic strokes; target for catheter ablation and LAA closure devices (Watchman).',
+  },
+  right_atrium: {
+    name: 'Right Atrium (Atrium Dextrum)',
+    color: '#38bdf8',
+    colorHex: 0x38bdf8,
+    pressure: '2 – 6 mmHg (Central Venous Pressure)',
+    saturation: '75% SvO2',
+    function: 'Receives systemic venous return from SVC and IVC; houses the primary pacemaker (SA node) at crista terminalis.',
+    clinical: 'Elevated right atrial pressure causes jugular venous distention (JVD) and peripheral edema; site of transvenous pacemaker atrial lead active fixation.',
+  },
+  aorta_arch: {
+    name: 'Ascending Aorta & Aortic Arch',
+    color: '#dc2626',
+    colorHex: 0xdc2626,
+    pressure: '120 / 80 mmHg (Mean Arterial Pressure 93 mmHg)',
+    saturation: '98% SaO2',
+    function: 'Principal high-pressure conduit giving off 3 supra-aortic branches: Brachiocephalic, Left Common Carotid, and Left Subclavian arteries.',
+    clinical: 'Aortic dissection (Stanford Type A) is a catastrophic medical emergency; coarctation of the aorta causes upper-extremity hypertension.',
+  },
+  pulmonary_artery: {
+    name: 'Pulmonary Artery & Trunk (Truncus Pulmonalis)',
+    color: '#0369a1',
+    colorHex: 0x0369a1,
+    pressure: '25 / 10 mmHg (Mean 15 mmHg)',
+    saturation: '75% SvO2',
+    function: 'Bifurcates beneath aortic arch into Left and Right Pulmonary Arteries conveying deoxygenated venous blood to alveolar capillaries.',
+    clinical: 'Saddle pulmonary embolism lodges at bifurcation causing sudden right ventricular strain, electromechanical dissociation, and cardiac arrest.',
+  },
+  superior_vena_cava: {
+    name: 'Superior Vena Cava (Vena Cava Superior)',
+    color: '#0284c7',
+    colorHex: 0x0284c7,
+    pressure: '2 – 6 mmHg',
+    saturation: '75% SvO2',
+    function: 'Conveys systemic deoxygenated blood from head, neck, upper extremities, and thorax into right atrium; transvenous catheter highway.',
+    clinical: 'Route for transvenous dual-chamber pacemaker and ICD leads entering heart from subclavian vein.',
+  },
+  coronary_arteries: {
+    name: 'Coronary Vasculature (LAD, LCx, RCA)',
+    color: '#ef4444',
+    colorHex: 0xef4444,
+    pressure: 'Diastolic coronary perfusion pressure ~60–80 mmHg',
+    saturation: 'High myocardial oxygen extraction (~75%)',
+    function: 'Left Anterior Descending (LAD) supplies anterior wall & septum ("widowmaker"); LCx supplies lateral wall; RCA supplies inferior wall & SA/AV nodes.',
+    clinical: 'Atherosclerotic plaque rupture causes acute ST-elevation myocardial infarction (STEMI); requires emergency primary PCI / cardiac catheterization.',
+  },
+  conduction_system: {
+    name: 'Cardiac Conduction Pathway (SA Node → AV Node → Purkinje)',
+    color: '#facc15',
+    colorHex: 0xfacc15,
+    pressure: 'Electrical depolarization: SA (60–100 bpm) → AV delay 0.12–0.20s → Purkinje conduction 2–4 m/s',
+    saturation: 'Intracellular action potential (+20 mV peak, -90 mV resting)',
+    function: 'Orchestrates rapid, synchronized electrical depolarization triggering coordinated atrial kick followed by apex-to-base ventricular wringing ejection.',
+    clinical: 'SA node disease causes sick sinus syndrome; AV block causes syncope (Stokes-Adams attacks) requiring permanent pacemaker implantation.',
+  },
+  pacemaker_leads: {
+    name: 'Transvenous Dual-Chamber Pacemaker (DDD / CRT)',
+    color: '#a1a1aa',
+    colorHex: 0xa1a1aa,
+    pressure: 'Bipolar sensing threshold >2.0 mV (A), >5.0 mV (V); Pacing impedance 300–1000 Ω',
+    saturation: 'Titanium pulse generator & silicone/polyurethane co-axial leads',
+    function: 'Monitors intrinsic cardiac rhythm; delivers timed electrical impulses to RA appendage and RV septum when heart rate drops below programmed lower rate limit.',
+    clinical: 'Maintains atrioventricular synchrony; detects bradycardia, pause, and ventricular tachyarrhythmias; communicates telemetry via BLE/RF.',
+  },
 };
 
 function detectSoftwareGl() {
@@ -37,14 +131,21 @@ function createMyocardiumTexture(renderer) {
   ctx.fillRect(0, 0, 256, 256);
 
   // Diagonal myocardial helical muscle striations + micro-vasculature
-  for (let i = 0; i < 160; i++) {
+  for (let i = 0; i < 180; i++) {
     const x0 = (i * 53) % 256;
     const y0 = (i * 97) % 256;
-    ctx.strokeStyle = i % 4 === 0 ? 'rgba(251, 113, 133, 0.24)' : 'rgba(136, 19, 55, 0.32)';
+    ctx.strokeStyle = i % 4 === 0 ? 'rgba(251, 113, 133, 0.28)' : 'rgba(136, 19, 55, 0.36)';
     ctx.lineWidth = i % 5 === 0 ? 1.6 : 0.9;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
-    ctx.bezierCurveTo((x0 + 28) % 256, (y0 + 18) % 256, (x0 + 52) % 256, (y0 + 36) % 256, (x0 + 84) % 256, (y0 + 52) % 256);
+    ctx.bezierCurveTo(
+      (x0 + 28) % 256,
+      (y0 + 18) % 256,
+      (x0 + 52) % 256,
+      (y0 + 36) % 256,
+      (x0 + 84) % 256,
+      (y0 + 52) % 256,
+    );
     ctx.stroke();
   }
 
@@ -56,74 +157,383 @@ function createMyocardiumTexture(renderer) {
   return tex;
 }
 
+/**
+ * Builds anatomical Left Ventricle (thick conical bullet apex angled anterior-inferior-left)
+ */
 function buildLeftVentricleGeo() {
-  const geo = new THREE.SphereGeometry(0.76, 44, 34);
+  const geo = new THREE.SphereGeometry(0.78, 48, 36);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    // Sculpt conical ventricular apex angled downward-left (+X in viewer's right / anatomical left)
-    const apexT = THREE.MathUtils.clamp((0.5 - y) / 1.25, 0, 1);
-    const taper = 1.0 - 0.56 * Math.pow(apexT, 1.55);
-    x *= 0.88 * taper;
-    z *= 0.92 * taper;
-    y *= 1.28;
+    // Anatomical ventricular apex pointing downward, anteriorly, and toward patient's left (+X in viewer right)
+    const apexT = THREE.MathUtils.clamp((0.55 - y) / 1.30, 0, 1);
+    const taper = 1.0 - 0.58 * Math.pow(apexT, 1.55);
+    x *= 0.90 * taper;
+    z *= 0.94 * taper;
+    y *= 1.32;
 
-    // Slight muscular ridge along anterior interventricular groove
-    const groove = Math.sin(y * 7.5 + z * 4.5) * 0.015;
-    x += 0.24 + apexT * 0.22 + groove;
-    y -= 0.22;
-    z += 0.04;
+    // Muscular anterior interventricular sulcal groove
+    const groove = Math.sin(y * 7.5 + z * 4.5) * 0.018;
+    x += 0.26 + apexT * 0.24 + groove;
+    y -= 0.24;
+    z += 0.05;
     pos.setXYZ(i, x, y, z);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
+/**
+ * Builds anatomical Right Ventricle (crescent wrapper around IVS)
+ */
 function buildRightVentricleGeo() {
-  const geo = new THREE.SphereGeometry(0.64, 40, 30);
+  const geo = new THREE.SphereGeometry(0.66, 44, 32);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    const apexT = THREE.MathUtils.clamp((0.45 - y) / 1.15, 0, 1);
-    const taper = 1.0 - 0.5 * Math.pow(apexT, 1.45);
-    x *= 0.85 * taper;
-    z *= 0.88 * taper;
-    y *= 1.12;
+    const apexT = THREE.MathUtils.clamp((0.48 - y) / 1.18, 0, 1);
+    const taper = 1.0 - 0.52 * Math.pow(apexT, 1.45);
+    x *= 0.86 * taper;
+    z *= 0.90 * taper;
+    y *= 1.15;
 
-    // Crescent wrap anteriorly to the anatomical right (-X in screen view)
-    x -= 0.26 - apexT * 0.08;
-    y -= 0.16;
-    z += 0.22;
+    // Crescent wrap anteriorly and to patient's right (-X in screen coordinates)
+    x -= 0.28 - apexT * 0.08;
+    y -= 0.18;
+    z += 0.24;
     pos.setXYZ(i, x, y, z);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
-function buildAtriumGeo(sideSign, offsetX, offsetY, offsetZ) {
-  const geo = new THREE.SphereGeometry(0.39, 32, 24);
+/**
+ * Builds anatomical Left Atrium with Left Atrial Appendage (LAA) and 4 Pulmonary Vein ostia
+ */
+function buildLeftAtriumGeo() {
+  const geo = new THREE.SphereGeometry(0.42, 36, 28);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i) * 1.08;
+    let y = pos.getY(i) * 0.95;
+    let z = pos.getZ(i) * 1.05;
+
+    // Crenated Left Atrial Appendage (LAA) protrusion anterior-lateral
+    const laa = Math.exp(-Math.pow((x - 0.28) / 0.20, 2)) * Math.exp(-Math.pow((z - 0.15) / 0.22, 2)) * 0.12;
+    x += laa;
+
+    // Positioned on posterior-superior base of heart
+    pos.setXYZ(i, x + 0.18, y + 0.44, z - 0.28);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds anatomical Right Atrium with Right Atrial Appendage (RAA), SVC/IVC junctions
+ */
+function buildRightAtriumGeo() {
+  const geo = new THREE.SphereGeometry(0.44, 36, 28);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i) * 1.05;
-    let y = pos.getY(i) * 0.92;
-    let z = pos.getZ(i) * 0.95;
-    // Auricle appendage flare
-    const auricle = Math.exp(-Math.pow((x - sideSign * 0.24) / 0.22, 2)) * 0.09;
-    x += sideSign * auricle + offsetX;
-    y += offsetY;
-    z += offsetZ;
-    pos.setXYZ(i, x, y, z);
+    let y = pos.getY(i) * 1.05;
+    let z = pos.getZ(i) * 0.98;
+
+    // Triangular Right Atrial Appendage (RAA) overlapping aortic root anteriorly
+    const raa = Math.exp(-Math.pow((x + 0.22) / 0.20, 2)) * Math.exp(-Math.pow((z - 0.18) / 0.22, 2)) * 0.14;
+    x -= raa;
+
+    pos.setXYZ(i, x - 0.42, y + 0.36, z + 0.08);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
+/**
+ * Builds Ascending Aorta & Arch with 3 major branches:
+ * 1. Brachiocephalic trunk (Innominate)
+ * 2. Left Common Carotid
+ * 3. Left Subclavian
+ */
+function buildAortaGroup() {
+  const group = new THREE.Group();
+  const aortaMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    emissive: 0x991b1b,
+    emissiveIntensity: 0.55,
+    roughness: 0.28,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.95,
+  });
+
+  // Main Aorta Root & Arch Curve
+  const archCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.05, 0.25, 0.05),   // Aortic root in LV center
+    new THREE.Vector3(0.04, 0.72, 0.12),   // Ascending aorta
+    new THREE.Vector3(0.08, 1.15, 0.04),   // Arch apex
+    new THREE.Vector3(-0.05, 1.18, -0.22), // Arch curving back-left
+    new THREE.Vector3(-0.18, 0.85, -0.42), // Descending thoracic aorta
+    new THREE.Vector3(-0.22, 0.15, -0.52),
+  ]);
+  const archMesh = new THREE.Mesh(new THREE.TubeGeometry(archCurve, 32, 0.12, 16, false), aortaMat);
+  group.add(archMesh);
+
+  // 1. Brachiocephalic Artery (Innominate)
+  const innominateCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.05, 1.12, 0.08),
+    new THREE.Vector3(-0.15, 1.48, 0.12),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(innominateCurve, 12, 0.038, 8, false), aortaMat));
+
+  // 2. Left Common Carotid Artery
+  const carotidCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.02, 1.16, 0.02),
+    new THREE.Vector3(0.02, 1.54, 0.04),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(carotidCurve, 12, 0.032, 8, false), aortaMat));
+
+  // 3. Left Subclavian Artery
+  const subclavianCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.06, 1.16, -0.12),
+    new THREE.Vector3(-0.12, 1.52, -0.10),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(subclavianCurve, 12, 0.032, 8, false), aortaMat));
+
+  return group;
+}
+
+/**
+ * Builds Pulmonary Trunk and Left/Right Pulmonary Arteries
+ */
+function buildPulmonaryArteryGroup() {
+  const group = new THREE.Group();
+  const paMat = new THREE.MeshStandardMaterial({
+    color: 0x0284c7,
+    emissive: 0x0369a1,
+    emissiveIntensity: 0.52,
+    roughness: 0.32,
+    metalness: 0.22,
+    transparent: true,
+    opacity: 0.95,
+  });
+
+  // Pulmonary trunk arising anteriorly from RV infundibulum
+  const trunkCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.16, 0.22, 0.28),
+    new THREE.Vector3(-0.12, 0.65, 0.24),
+    new THREE.Vector3(0.02, 0.88, 0.08),  // Bifurcation beneath aortic arch
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(trunkCurve, 20, 0.105, 14, false), paMat));
+
+  // Right Pulmonary Artery (courses rightward beneath aortic arch)
+  const rpaCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.02, 0.88, 0.08),
+    new THREE.Vector3(-0.48, 0.82, -0.14),
+    new THREE.Vector3(-0.85, 0.78, -0.25),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(rpaCurve, 16, 0.052, 10, false), paMat));
+
+  // Left Pulmonary Artery (courses leftward toward left lung hilum)
+  const lpaCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.02, 0.88, 0.08),
+    new THREE.Vector3(0.48, 0.84, -0.08),
+    new THREE.Vector3(0.85, 0.80, -0.22),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(lpaCurve, 16, 0.052, 10, false), paMat));
+
+  return group;
+}
+
+/**
+ * Builds Superior Vena Cava (SVC) and Inferior Vena Cava (IVC)
+ */
+function buildVenaCavaGroup() {
+  const group = new THREE.Group();
+  const vcMat = new THREE.MeshStandardMaterial({
+    color: 0x0284c7,
+    emissive: 0x075985,
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+    metalness: 0.18,
+    transparent: true,
+    opacity: 0.92,
+  });
+
+  // SVC entering top of right atrium
+  const svcCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.48, 1.45, -0.06),
+    new THREE.Vector3(-0.46, 0.95, -0.02),
+    new THREE.Vector3(-0.44, 0.58, 0.04),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(svcCurve, 18, 0.088, 12, false), vcMat));
+
+  // IVC entering inferior right atrium
+  const ivcCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.42, 0.18, -0.12),
+    new THREE.Vector3(-0.42, -0.65, -0.15),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(ivcCurve, 14, 0.082, 12, false), vcMat));
+
+  return group;
+}
+
+/**
+ * Builds 4 Pulmonary Veins entering Left Atrium posteriorly
+ */
+function buildPulmonaryVeinsGroup() {
+  const group = new THREE.Group();
+  const pvMat = new THREE.MeshStandardMaterial({
+    color: 0xe11d48,
+    emissive: 0x9f1239,
+    emissiveIntensity: 0.48,
+    roughness: 0.32,
+    metalness: 0.2,
+    transparent: true,
+    opacity: 0.92,
+  });
+
+  const veinOffsets = [
+    [0.45, 0.58, -0.42], // Left superior
+    [0.45, 0.34, -0.44], // Left inferior
+    [-0.15, 0.56, -0.46], // Right superior
+    [-0.15, 0.32, -0.48], // Right inferior
+  ];
+
+  veinOffsets.forEach(([ox, oy, oz]) => {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.18, 0.44, -0.28),
+      new THREE.Vector3(ox, oy, oz),
+    ]);
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.036, 8, false), pvMat));
+  });
+
+  return group;
+}
+
+/**
+ * Builds Coronary Arteries (LAD "widowmaker", LCx, RCA)
+ */
+function buildCoronaryArteriesGroup() {
+  const group = new THREE.Group();
+  const artMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: 0xb91c1c,
+    emissiveIntensity: 0.88,
+    roughness: 0.22,
+    metalness: 0.35,
+    transparent: true,
+    opacity: 0.98,
+  });
+
+  // LAD (Left Anterior Descending) down anterior interventricular groove to apex
+  const ladCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.04, 0.32, 0.18),
+    new THREE.Vector3(0.08, 0.12, 0.28),
+    new THREE.Vector3(0.18, -0.15, 0.25),
+    new THREE.Vector3(0.32, -0.45, 0.18),
+    new THREE.Vector3(0.48, -0.76, 0.06), // Terminating at apical notch
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(ladCurve, 28, 0.016, 8, false), artMat));
+
+  // LCx (Left Circumflex) wrapping in left AV groove
+  const lcxCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.04, 0.32, 0.18),
+    new THREE.Vector3(0.32, 0.28, 0.12),
+    new THREE.Vector3(0.55, 0.18, -0.08),
+    new THREE.Vector3(0.48, 0.02, -0.28),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(lcxCurve, 24, 0.014, 6, false), artMat));
+
+  // RCA (Right Coronary Artery) coursing in right AV groove
+  const rcaCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.06, 0.30, 0.16),
+    new THREE.Vector3(-0.35, 0.22, 0.18),
+    new THREE.Vector3(-0.48, 0.02, 0.12),
+    new THREE.Vector3(-0.42, -0.24, -0.05),
+    new THREE.Vector3(-0.18, -0.45, -0.25), // Posterior Descending Artery (PDA)
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(rcaCurve, 26, 0.015, 6, false), artMat));
+
+  return group;
+}
+
+/**
+ * Builds Cardiac Conduction System:
+ * - SA Node (pacemaker in RA)
+ * - Internodal pathways
+ * - AV Node (Koch triangle)
+ * - Bundle of His & Left/Right Bundle Branches down the IVS
+ * - Purkinje fibers
+ */
+function buildConductionSystemGroup() {
+  const group = new THREE.Group();
+
+  const condMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
+  // SA Node beacon sphere
+  const saGeo = new THREE.SphereGeometry(0.048, 12, 12);
+  const saMesh = new THREE.Mesh(saGeo, condMat);
+  saMesh.position.set(-0.46, 0.62, 0.02);
+  group.add(saMesh);
+
+  // AV Node beacon sphere
+  const avGeo = new THREE.SphereGeometry(0.042, 12, 12);
+  const avMesh = new THREE.Mesh(avGeo, condMat);
+  avMesh.position.set(-0.06, 0.16, 0.04);
+  group.add(avMesh);
+
+  // Internodal Tract (SA to AV)
+  const internodalCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.46, 0.62, 0.02),
+    new THREE.Vector3(-0.28, 0.42, 0.08),
+    new THREE.Vector3(-0.06, 0.16, 0.04),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(internodalCurve, 18, 0.009, 6, false), condMat));
+
+  // Bundle of His down the Interventricular Septum
+  const hisCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.06, 0.16, 0.04),
+    new THREE.Vector3(0.02, 0.02, 0.08),
+    new THREE.Vector3(0.12, -0.18, 0.10),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(hisCurve, 16, 0.012, 6, false), condMat));
+
+  // Right Bundle Branch (RBB)
+  const rbbCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.12, -0.18, 0.10),
+    new THREE.Vector3(-0.05, -0.32, 0.18),
+    new THREE.Vector3(-0.18, -0.52, 0.16),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(rbbCurve, 16, 0.008, 6, false), condMat));
+
+  // Left Bundle Branch (LBB) with anterior/posterior fascicles
+  const lbbCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.12, -0.18, 0.10),
+    new THREE.Vector3(0.24, -0.36, 0.12),
+    new THREE.Vector3(0.38, -0.65, 0.04), // Apex
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(lbbCurve, 18, 0.008, 6, false), condMat));
+
+  return { group, saMesh, avMesh };
+}
+
+/**
+ * Builds Titanium Pacemaker Pulse Generator (Can) with Medical Header & Etching
+ */
 function buildPacemakerCanGeo() {
   const shape = new THREE.Shape();
   const w = 0.24;
@@ -165,7 +575,7 @@ export function evaluateEcgCycle(u, rhythm = 'nsr') {
     return 0.85 * Math.sin(u * Math.PI * 6) * Math.exp(-Math.pow(((u * 3) % 1) - 0.5, 2) * 8);
   }
 
-  // Standard P-QRS-T complex
+  // Medically realistic P-QRS-T complex
   const p = 0.14 * Math.exp(-Math.pow((u - 0.12) / 0.036, 2));
   const q = -0.18 * Math.exp(-Math.pow((u - 0.225) / 0.014, 2));
   const rPeak = 1.0 * Math.exp(-Math.pow((u - 0.255) / 0.016, 2));
@@ -178,12 +588,12 @@ export function evaluateEcgCycle(u, rhythm = 'nsr') {
 export function createHeartVisualizer(containerEl, initialState = {}) {
   const isSoftwareGl = detectSoftwareGl();
   const width = Math.max(280, containerEl.clientWidth || 560);
-  const height = Math.max(260, containerEl.clientHeight || 410);
+  const height = Math.max(260, containerEl.clientHeight || 420);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x050914, 0.045);
+  scene.fog = new THREE.FogExp2(0x060914, 0.036);
 
-  const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
+  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
   camera.position.set(...HEART_CAMERA_PRESETS.anterior.pos);
 
   const renderer = new THREE.WebGLRenderer({
@@ -193,7 +603,7 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.26;
+  renderer.toneMappingExposure = 1.25;
   renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(width, height);
 
@@ -207,32 +617,32 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
   scene.environment = envTex;
   pmrem.dispose();
 
-  // Warm key + cool sky/crimson rim + focal cardiac point light
-  const hemiLight = new THREE.HemisphereLight(0x38bdf8, 0x2c0914, 1.35);
+  // Studio lighting rig with anatomical key, warm rim, and cool fill
+  const hemiLight = new THREE.HemisphereLight(0xf43f5e, 0x051c2e, 1.45);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xfff1f2, 2.55);
-  keyLight.position.set(3.8, 5.2, 4.4);
+  const keyLight = new THREE.DirectionalLight(0xfff1f2, 2.7);
+  keyLight.position.set(4.0, 5.5, 4.5);
   scene.add(keyLight);
 
-  const rimCyan = new THREE.DirectionalLight(0x22d3ee, 2.1);
-  rimCyan.position.set(-4.5, 1.8, -3.5);
-  scene.add(rimCyan);
+  const rimLight = new THREE.DirectionalLight(0x38bdf8, 2.4);
+  rimLight.position.set(-4.5, 2.0, -4.0);
+  scene.add(rimLight);
 
-  const backCrimson = new THREE.DirectionalLight(0xf43f5e, 1.65);
-  backCrimson.position.set(1.5, -3.5, -4.0);
-  scene.add(backCrimson);
+  const bottomWarm = new THREE.DirectionalLight(0xf43f5e, 1.4);
+  bottomWarm.position.set(0, -3.5, 3.0);
+  scene.add(bottomWarm);
 
-  const beatLight = new THREE.PointLight(0xfb7185, 2.2, 6.0);
-  beatLight.position.set(0.2, 0.1, 1.2);
-  scene.add(beatLight);
+  const paceFocalLight = new THREE.PointLight(0x38bdf8, 0, 4.0);
+  paceFocalLight.position.set(-0.25, 0.15, 0.25);
+  scene.add(paceFocalLight);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = !isSoftwareGl;
   controls.dampingFactor = 0.06;
   controls.enablePan = false;
-  controls.minDistance = 2.2;
-  controls.maxDistance = 7.4;
+  controls.minDistance = 2.0;
+  controls.maxDistance = 7.5;
   controls.target.set(...HEART_CAMERA_PRESETS.anterior.target);
 
   let camAnim = null;
@@ -240,381 +650,177 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
     camAnim = null;
   });
 
-  // Live cardiac telemetry state
-  const state = {
-    bpm: Number(initialState.bpm) > 0 ? Number(initialState.bpm) : 72,
-    rhythm: String(initialState.rhythm || 'nsr').toLowerCase(),
-    severity: String(initialState.severity || 'nominal').toLowerCase(),
-    pacemakerActive: Boolean(initialState.pacemakerActive),
-    pacemakerMode: initialState.pacemakerMode || null,
-    pacingPct: initialState.pacingPct ?? null,
-    leadImpedanceOhm: initialState.leadImpedanceOhm ?? null,
-    shockDelivered: Boolean(initialState.shockDelivered),
-    captureLoss: Boolean(initialState.captureLoss),
-    wireframe: Boolean(initialState.wireframe),
-    showConduction: initialState.showConduction !== false,
-    showHoloGrid: initialState.showHoloGrid !== false,
-  };
-
-  const myoUniforms = {
-    uTime: { value: 0 },
-    uSystole: { value: 0 },
-    uExcitationY: { value: 0.4 },
-    uAlertMix: { value: 0 },
-  };
-
   const myoTex = createMyocardiumTexture(renderer);
 
-  const myocardiumMat = new THREE.MeshPhysicalMaterial({
-    color: 0xb91c3c,
-    emissive: 0x450a18,
-    emissiveIntensity: 0.55,
+  // Medically realistic PBR Myocardium Material
+  const myoMat = new THREE.MeshPhysicalMaterial({
+    color: 0x881337,
+    emissive: 0x4c0519,
+    emissiveIntensity: 0.42,
     map: myoTex,
     roughness: 0.28,
-    metalness: 0.08,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
+    metalness: 0.15,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.16,
     sheen: 0.65,
     sheenColor: new THREE.Color(0xfb7185),
     transparent: true,
     opacity: 0.94,
   });
 
-  myocardiumMat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, myoUniforms);
-    shader.vertexShader =
-      `varying vec3 vHeartPos;\nvarying vec3 vHeartNorm;\nvarying vec3 vHeartView;\n` +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>\nvHeartPos = position;\nvec4 hMv = modelViewMatrix * vec4(position, 1.0);\nvHeartView = normalize(-hMv.xyz);\nvHeartNorm = normalize(normalMatrix * normal);`,
-      );
-    shader.fragmentShader =
-      `varying vec3 vHeartPos;\nvarying vec3 vHeartNorm;\nvarying vec3 vHeartView;\nuniform float uTime;\nuniform float uSystole;\nuniform float uExcitationY;\nuniform float uAlertMix;\n` +
-      shader.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        float fresnel = pow(1.0 - clamp(abs(dot(normalize(vHeartNorm), normalize(vHeartView))), 0.0, 1.0), 2.3);
-        float waveBand = exp(-pow((vHeartPos.y - uExcitationY) * 5.2, 2.0));
-        vec3 holoCol = mix(vec3(0.13, 0.83, 0.93), vec3(0.98, 0.25, 0.37), uAlertMix);
-        totalEmissiveRadiance +=
-          vec3(0.95, 0.22, 0.36) * (0.14 + uSystole * 0.42) +
-          holoCol * fresnel * (0.45 + uAlertMix * 0.45) +
-          vec3(0.4, 0.92, 1.0) * waveBand * (0.28 + uSystole * 0.55);`,
-      );
-  };
-
-  const atriumMat = myocardiumMat.clone();
-  atriumMat.color.setHex(0x9f1239);
-  atriumMat.roughness = 0.34;
-
-  const aortaMat = new THREE.MeshPhysicalMaterial({
-    color: 0xe11d48,
+  // Atrial thinner muscular wall material
+  const atriumMat = new THREE.MeshPhysicalMaterial({
+    color: 0x9f1239,
     emissive: 0x4c0519,
-    emissiveIntensity: 0.45,
+    emissiveIntensity: 0.48,
+    map: myoTex,
     roughness: 0.32,
-    metalness: 0.06,
-    clearcoat: 0.78,
-    transparent: true,
-    opacity: 0.92,
-  });
-
-  const venousMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0284c7,
-    emissive: 0x082f49,
-    emissiveIntensity: 0.52,
-    roughness: 0.34,
     metalness: 0.12,
-    clearcoat: 0.75,
+    clearcoat: 0.82,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.90,
   });
 
-  const wireMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
-    wireframe: true,
-    transparent: true,
-    opacity: state.wireframe ? 0.34 : 0.08,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-
-  // Master Cardiac Group
+  // Master Heart Group with anatomical ~45° cardiac axis tilt
   const heartGroup = new THREE.Group();
+  heartGroup.rotation.z = -0.16; // Anatomical apex tilted toward left
+  heartGroup.rotation.y = 0.12;
   scene.add(heartGroup);
 
-  // 1-2. Left & Right Ventricles
-  const lvGeo = buildLeftVentricleGeo();
-  const rvGeo = buildRightVentricleGeo();
-  const lvMesh = new THREE.Mesh(lvGeo, myocardiumMat);
-  const rvMesh = new THREE.Mesh(rvGeo, myocardiumMat);
-  lvMesh.userData = { part: 'Left Ventricle (LV)', info: 'Systemic pumping chamber · Ejects oxygenated blood into Aorta' };
-  rvMesh.userData = { part: 'Right Ventricle (RV)', info: 'Pulmonary pumping chamber · Pacemaker ventricular lead target' };
-  lvMesh.layers.enable(1);
-  rvMesh.layers.enable(1);
+  // Anatomical Chambers
+  const lvMesh = new THREE.Mesh(buildLeftVentricleGeo(), myoMat);
+  lvMesh.userData = { structureKey: 'left_ventricle', name: 'Left Ventricle' };
 
-  const lvWire = new THREE.Mesh(lvGeo, wireMat);
-  const rvWire = new THREE.Mesh(rvGeo, wireMat);
-  lvWire.scale.setScalar(1.015);
-  rvWire.scale.setScalar(1.015);
+  const rvMesh = new THREE.Mesh(buildRightVentricleGeo(), myoMat);
+  rvMesh.userData = { structureKey: 'right_ventricle', name: 'Right Ventricle' };
 
-  const ventriclePivot = new THREE.Group();
-  ventriclePivot.add(lvMesh, rvMesh, lvWire, rvWire);
-  heartGroup.add(ventriclePivot);
+  const laMesh = new THREE.Mesh(buildLeftAtriumGeo(), atriumMat);
+  laMesh.userData = { structureKey: 'left_atrium', name: 'Left Atrium' };
 
-  // 3-4. Left & Right Atria
-  const laGeo = buildAtriumGeo(1, 0.34, 0.52, -0.14);
-  const raGeo = buildAtriumGeo(-1, -0.36, 0.46, 0.06);
-  const laMesh = new THREE.Mesh(laGeo, atriumMat);
-  const raMesh = new THREE.Mesh(raGeo, atriumMat);
-  laMesh.userData = { part: 'Left Atrium (LA)', info: 'Receives oxygenated pulmonary venous blood' };
-  raMesh.userData = { part: 'Right Atrium (RA)', info: 'Houses SA Node natural pacemaker · Venous return chamber' };
-  laMesh.layers.enable(1);
-  raMesh.layers.enable(1);
+  const raMesh = new THREE.Mesh(buildRightAtriumGeo(), atriumMat);
+  raMesh.userData = { structureKey: 'right_atrium', name: 'Right Atrium' };
 
-  const atriaPivot = new THREE.Group();
-  atriaPivot.add(laMesh, raMesh);
-  heartGroup.add(atriaPivot);
+  heartGroup.add(lvMesh, rvMesh, laMesh, raMesh);
 
-  // 5. Aortic Arch + Ascending/Descending Aorta & Supra-aortic branches
-  const aortaCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.10, 0.38, 0.02),
-    new THREE.Vector3(0.02, 0.88, 0.08),
-    new THREE.Vector3(0.18, 1.24, -0.02),
-    new THREE.Vector3(0.32, 1.12, -0.26),
-    new THREE.Vector3(0.28, 0.45, -0.44),
-    new THREE.Vector3(0.24, -0.65, -0.46),
-  ]);
-  const aortaGeo = new THREE.TubeGeometry(aortaCurve, 44, 0.165, 18, false);
-  const aortaMesh = new THREE.Mesh(aortaGeo, aortaMat);
-  aortaMesh.userData = { part: 'Aortic Arch', info: 'Main systemic arterial outflow driven by LV systole' };
-  aortaMesh.layers.enable(1);
+  // Great Vessels
+  const aortaGroup = buildAortaGroup();
+  aortaGroup.userData = { structureKey: 'aorta_arch', name: 'Aorta & Arch' };
 
-  const branchGeos = [
-    new THREE.CatmullRomCurve3([new THREE.Vector3(0.05, 1.18, 0.04), new THREE.Vector3(-0.04, 1.48, 0.08)]),
-    new THREE.CatmullRomCurve3([new THREE.Vector3(0.16, 1.23, -0.02), new THREE.Vector3(0.18, 1.54, -0.01)]),
-    new THREE.CatmullRomCurve3([new THREE.Vector3(0.26, 1.19, -0.11), new THREE.Vector3(0.36, 1.49, -0.14)]),
-  ].map((c) => new THREE.TubeGeometry(c, 12, 0.052, 10, false));
-  const vesselOutflowGroup = new THREE.Group();
-  vesselOutflowGroup.add(aortaMesh, ...branchGeos.map((g) => new THREE.Mesh(g, aortaMat)));
+  const paGroup = buildPulmonaryArteryGroup();
+  paGroup.userData = { structureKey: 'pulmonary_artery', name: 'Pulmonary Artery' };
 
-  // 6. Pulmonary Trunk & Left/Right Pulmonary Arteries
-  const pulmMainCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.14, 0.34, 0.24),
-    new THREE.Vector3(-0.04, 0.72, 0.22),
-    new THREE.Vector3(0.06, 0.92, 0.08),
-    new THREE.Vector3(0.38, 0.88, -0.08),
-  ]);
-  const pulmRightCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.04, 0.88, 0.10),
-    new THREE.Vector3(-0.34, 0.84, -0.05),
-    new THREE.Vector3(-0.56, 0.78, -0.16),
-  ]);
-  const pulmMainGeo = new THREE.TubeGeometry(pulmMainCurve, 28, 0.125, 14, false);
-  const pulmRightGeo = new THREE.TubeGeometry(pulmRightCurve, 20, 0.095, 12, false);
-  const pulmMainMesh = new THREE.Mesh(pulmMainGeo, venousMat);
-  pulmMainMesh.userData = { part: 'Pulmonary Trunk', info: 'Carries deoxygenated blood from RV to lungs' };
-  pulmMainMesh.layers.enable(1);
-  vesselOutflowGroup.add(pulmMainMesh, new THREE.Mesh(pulmRightGeo, venousMat));
-  heartGroup.add(vesselOutflowGroup);
+  const vcGroup = buildVenaCavaGroup();
+  vcGroup.userData = { structureKey: 'superior_vena_cava', name: 'Vena Cava' };
 
-  // 7. Superior & Inferior Vena Cava
-  const svcCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.36, 0.62, 0.02),
-    new THREE.Vector3(-0.38, 1.02, -0.02),
-    new THREE.Vector3(-0.36, 1.38, -0.04),
-  ]);
-  const ivcCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.36, 0.25, -0.08),
-    new THREE.Vector3(-0.36, -0.32, -0.18),
-    new THREE.Vector3(-0.34, -0.78, -0.22),
-  ]);
-  const svcGeo = new THREE.TubeGeometry(svcCurve, 18, 0.115, 12, false);
-  const ivcGeo = new THREE.TubeGeometry(ivcCurve, 18, 0.115, 12, false);
-  const svcMesh = new THREE.Mesh(svcGeo, venousMat);
-  svcMesh.userData = { part: 'Superior Vena Cava', info: 'Venous return to Right Atrium · Pacemaker lead entry path' };
-  svcMesh.layers.enable(1);
-  heartGroup.add(svcMesh, new THREE.Mesh(ivcGeo, venousMat));
+  const pvGroup = buildPulmonaryVeinsGroup();
+  pvGroup.userData = { structureKey: 'left_atrium', name: 'Pulmonary Veins' };
 
-  // 8. Coronary Artery Network on Epicardial Surface
-  const coronaryMat = new THREE.MeshStandardMaterial({
-    color: 0xf43f5e,
-    emissive: 0xe11d48,
-    emissiveIntensity: 0.72,
-    roughness: 0.25,
-    metalness: 0.2,
-  });
-  const coronaryCurves = [
-    new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0.08, 0.36, 0.44),
-      new THREE.Vector3(0.05, 0.08, 0.64),
-      new THREE.Vector3(0.16, -0.34, 0.60),
-      new THREE.Vector3(0.32, -0.74, 0.38),
-      new THREE.Vector3(0.42, -0.96, 0.14),
-    ]),
-    new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0.10, 0.34, 0.42),
-      new THREE.Vector3(0.56, 0.20, 0.46),
-      new THREE.Vector3(0.84, -0.08, 0.22),
-      new THREE.Vector3(0.76, -0.44, -0.14),
-    ]),
-    new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.18, 0.32, 0.42),
-      new THREE.Vector3(-0.56, 0.14, 0.44),
-      new THREE.Vector3(-0.68, -0.22, 0.24),
-      new THREE.Vector3(-0.36, -0.62, 0.12),
-    ]),
-  ];
-  const coronaryGeos = coronaryCurves.map((c) => new THREE.TubeGeometry(c, 28, 0.022, 8, false));
-  const coronaryGroup = new THREE.Group();
-  coronaryGeos.forEach((g) => coronaryGroup.add(new THREE.Mesh(g, coronaryMat)));
-  heartGroup.add(coronaryGroup);
+  heartGroup.add(aortaGroup, paGroup, vcGroup, pvGroup);
 
-  // 9. Cardiac Electrical Conduction Network (SA Node -> AV Node -> Bundle Branches -> Purkinje)
-  const conductionGroup = new THREE.Group();
-  const condPathMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.58,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const condNodeGeo = new THREE.SphereGeometry(0.055, 16, 16);
-  const pulseDotGeo = new THREE.SphereGeometry(0.046, 12, 12);
+  // Coronary Arteries (LAD, LCx, RCA)
+  const coronariesGroup = buildCoronaryArteriesGroup();
+  coronariesGroup.userData = { structureKey: 'coronary_arteries', name: 'Coronary Vasculature' };
+  heartGroup.add(coronariesGroup);
 
-  const saMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.95 });
-  const avMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.95 });
-  const hisMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
-
-  const saNode = new THREE.Mesh(condNodeGeo, saMat);
-  saNode.position.set(-0.48, 0.64, 0.28);
-  saNode.userData = { part: 'SA Node (Sinoatrial)', info: 'Primary cardiac pacemaker · Fires at live BPM rate' };
-  saNode.layers.enable(1);
-
-  const avNode = new THREE.Mesh(condNodeGeo, avMat);
-  avNode.position.set(-0.10, 0.24, 0.28);
-  avNode.userData = { part: 'AV Node', info: 'Atrioventricular conduction relay before QRS contraction' };
-  avNode.layers.enable(1);
-
-  const condPaths = [
-    new THREE.CatmullRomCurve3([saNode.position.clone(), new THREE.Vector3(-0.32, 0.48, 0.34), avNode.position.clone()]),
-    new THREE.CatmullRomCurve3([avNode.position.clone(), new THREE.Vector3(0.04, 0.02, 0.34), new THREE.Vector3(0.24, -0.45, 0.38), new THREE.Vector3(0.46, -0.92, 0.18)]),
-    new THREE.CatmullRomCurve3([avNode.position.clone(), new THREE.Vector3(-0.08, -0.06, 0.38), new THREE.Vector3(-0.22, -0.48, 0.36), new THREE.Vector3(-0.18, -0.82, 0.22)]),
-  ];
-  const condPathGeos = condPaths.map((c) => new THREE.TubeGeometry(c, 22, 0.013, 6, false));
-  condPathGeos.forEach((g) => conductionGroup.add(new THREE.Mesh(g, condPathMat)));
-
-  const impulseA = new THREE.Mesh(pulseDotGeo, hisMat);
-  const impulseL = new THREE.Mesh(pulseDotGeo, hisMat);
-  const impulseR = new THREE.Mesh(pulseDotGeo, hisMat);
-  conductionGroup.add(saNode, avNode, impulseA, impulseL, impulseR);
+  // Cardiac Conduction Pathway
+  const { group: conductionGroup, saMesh, avMesh } = buildConductionSystemGroup();
+  conductionGroup.userData = { structureKey: 'conduction_system', name: 'Cardiac Conduction Pathway' };
   heartGroup.add(conductionGroup);
 
-  // 10. Implantable Pacemaker / ICD Pulse Generator + Endocardial Lead
-  const pacemakerGroup = new THREE.Group();
-  const pmCanGeo = buildPacemakerCanGeo();
-  const pmCanMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdbeafe,
-    metalness: 0.94,
-    roughness: 0.16,
-    anisotropy: 0.75,
-    clearcoat: 0.6,
-  });
-  const pmHeaderGeo = new THREE.BoxGeometry(0.28, 0.10, 0.10);
-  const pmHeaderMat = new THREE.MeshPhysicalMaterial({
-    color: 0x38bdf8,
-    roughness: 0.18,
-    metalness: 0.1,
-    transparent: true,
-    opacity: 0.72,
-  });
+  // Transvenous Dual-Chamber Pacemaker System (IPG Can + Leads)
+  const paceGroup = new THREE.Group();
+  heartGroup.add(paceGroup);
 
-  const pmCan = new THREE.Mesh(pmCanGeo, pmCanMat);
-  pmCan.position.set(-1.32, 0.88, -0.08);
-  pmCan.rotation.z = -0.18;
-  pmCan.userData = { part: 'Pacemaker / ICD Pulse Generator', info: 'Connected cardiac pacing generator & lead impedance monitor' };
-  pmCan.layers.enable(1);
-
-  const pmHeader = new THREE.Mesh(pmHeaderGeo, pmHeaderMat);
-  pmHeader.position.set(-1.26, 1.21, -0.08);
-  pmHeader.rotation.z = -0.18;
-
-  const pmLeadCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-1.24, 1.24, -0.06),
-    new THREE.Vector3(-0.78, 1.38, -0.04),
-    new THREE.Vector3(-0.38, 1.18, -0.02),
-    new THREE.Vector3(-0.36, 0.56, 0.04),
-    new THREE.Vector3(-0.24, 0.12, 0.18),
-    new THREE.Vector3(-0.20, -0.52, 0.24),
-  ]);
-  const pmLeadGeo = new THREE.TubeGeometry(pmLeadCurve, 36, 0.018, 8, false);
-  const pmLeadMat = new THREE.MeshStandardMaterial({
+  const canGeo = buildPacemakerCanGeo();
+  const canMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
+    metalness: 0.94,
+    roughness: 0.18,
+    envMapIntensity: 1.4,
+  });
+  const canMesh = new THREE.Mesh(canGeo, canMat);
+  canMesh.position.set(-1.65, 0.95, 0.85); // Prepectoral pocket placement
+  canMesh.rotation.set(0.2, 0.45, -0.15);
+  canMesh.userData = { structureKey: 'pacemaker_leads', name: 'Pacemaker Pulse Generator' };
+
+  // Medical header block
+  const headerGeo = new THREE.CylinderGeometry(0.045, 0.045, 0.18, 16);
+  const headerMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    roughness: 0.2,
+    metalness: 0.5,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const headerMesh = new THREE.Mesh(headerGeo, headerMat);
+  headerMesh.position.set(-1.65, 1.15, 0.85);
+  headerMesh.rotation.z = Math.PI / 2;
+
+  // Dual-Chamber Transvenous Leads
+  const leadMat = new THREE.MeshStandardMaterial({
+    color: 0x18181b,
+    roughness: 0.45,
+    metalness: 0.2,
+  });
+  const tipMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
     emissive: 0x0284c7,
-    emissiveIntensity: 0.45,
-    roughness: 0.3,
-    metalness: 0.7,
+    emissiveIntensity: 0.85,
+    roughness: 0.2,
+    metalness: 0.9,
   });
-  const pmLeadMesh = new THREE.Mesh(pmLeadGeo, pmLeadMat);
-  pmLeadMesh.userData = { part: 'Endocardial Pacing Lead', info: 'Transvenous SVC -> RA -> RV apex electrode tip' };
-  pmLeadMesh.layers.enable(1);
 
-  const pmTipGeo = new THREE.SphereGeometry(0.056, 14, 14);
-  const pmTipMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
-    transparent: true,
-    opacity: 0.95,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const pmTip = new THREE.Mesh(pmTipGeo, pmTipMat);
-  pmTip.position.set(-0.20, -0.52, 0.24);
+  // Atrial Lead entering SVC into RA Appendage
+  const raLeadCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-1.62, 1.15, 0.85),
+    new THREE.Vector3(-1.15, 1.35, 0.45),
+    new THREE.Vector3(-0.55, 1.25, 0.05),
+    new THREE.Vector3(-0.46, 0.92, -0.02),
+    new THREE.Vector3(-0.42, 0.52, 0.12), // Anchored in RA Appendage
+  ]);
+  const raLeadMesh = new THREE.Mesh(new THREE.TubeGeometry(raLeadCurve, 32, 0.012, 8, false), leadMat);
+  const raTipMesh = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), tipMat);
+  raTipMesh.position.set(-0.42, 0.52, 0.12);
 
-  pacemakerGroup.add(pmCan, pmHeader, pmLeadMesh, pmTip);
-  pacemakerGroup.visible = state.pacemakerActive;
-  heartGroup.add(pacemakerGroup);
+  // Ventricular Lead traversing Tricuspid Valve into RV Septum/Apex
+  const rvLeadCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-1.62, 1.15, 0.85),
+    new THREE.Vector3(-1.18, 1.32, 0.42),
+    new THREE.Vector3(-0.52, 1.22, 0.02),
+    new THREE.Vector3(-0.44, 0.85, -0.04),
+    new THREE.Vector3(-0.35, 0.25, 0.14),
+    new THREE.Vector3(-0.22, -0.08, 0.22),
+    new THREE.Vector3(-0.05, -0.42, 0.18), // Anchored in RV apical trabeculae
+  ]);
+  const rvLeadMesh = new THREE.Mesh(new THREE.TubeGeometry(rvLeadCurve, 38, 0.013, 8, false), leadMat);
+  const rvTipMesh = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), tipMat);
+  rvTipMesh.position.set(-0.05, -0.42, 0.18);
 
-  // Holographic Orbital Rings & Base Scanner Platform
-  const holoGroup = new THREE.Group();
-  scene.add(holoGroup);
+  paceGroup.add(canMesh, headerMesh, raLeadMesh, raTipMesh, rvLeadMesh, rvTipMesh);
+  paceGroup.visible = Boolean(initialState.showPacemaker);
 
-  const orbitRingGeo = new THREE.TorusGeometry(1.66, 0.008, 8, 110);
-  const orbitRingMat = new THREE.MeshBasicMaterial({
+  // Holo ground ring & coordinate reticle
+  const holoRingGeo = new THREE.RingGeometry(1.65, 1.68, 72);
+  const holoRingMat = new THREE.MeshBasicMaterial({
     color: 0xf43f5e,
-    transparent: true,
-    opacity: 0.26,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const orbitRing = new THREE.Mesh(orbitRingGeo, orbitRingMat);
-  orbitRing.rotation.set(Math.PI * 0.36, 0.25, 0);
-
-  const baseRingGeo = new THREE.RingGeometry(1.36, 1.40, 84);
-  const baseRingMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.35,
     depthWrite: false,
   });
-  const baseRing = new THREE.Mesh(baseRingGeo, baseRingMat);
-  baseRing.rotation.x = Math.PI / 2;
-  baseRing.position.y = -1.24;
+  const holoRing = new THREE.Mesh(holoRingGeo, holoRingMat);
+  holoRing.rotation.x = Math.PI / 2;
+  holoRing.position.y = -1.35;
+  scene.add(holoRing);
 
-  const gridHelper = new THREE.PolarGridHelper(2.15, 16, 4, 64, 0x22d3ee, 0x1e293b);
-  gridHelper.position.y = -1.25;
-  gridHelper.material.transparent = true;
-  gridHelper.material.opacity = 0.24;
-
-  holoGroup.add(orbitRing, baseRing, gridHelper);
-  holoGroup.visible = state.showHoloGrid;
-
-  // Raycaster for interactive anatomical / pacemaker part inspection
+  // Raycaster for chamber and lead interrogation
   const raycaster = new THREE.Raycaster();
-  raycaster.layers.set(1);
   const mouse = new THREE.Vector2();
-  const pickTargets = [lvMesh, rvMesh, laMesh, raMesh, aortaMesh, pulmMainMesh, svcMesh, saNode, avNode, pmCan, pmLeadMesh];
-  let hoveredPart = null;
-  let lastRayMs = 0;
+  let hoveredKey = null;
+
+  const inspectableObjects = [
+    lvMesh, rvMesh, laMesh, raMesh, canMesh,
+  ];
 
   const updatePointer = (ev) => {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -623,19 +829,17 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
   };
 
   const onPointerMove = (ev) => {
-    const now = performance.now();
-    if (now - lastRayMs < 48) return;
-    lastRayMs = now;
     updatePointer(ev);
     raycaster.setFromCamera(mouse, camera);
-    const hits = raycaster.intersectObjects(pickTargets, false).filter((h) => h.object.visible && h.object.parent?.visible !== false);
-    const hit = hits[0]?.object?.userData || null;
-    const nextName = hit?.part || null;
-    if (nextName !== hoveredPart) {
-      hoveredPart = nextName;
-      renderer.domElement.style.cursor = hoveredPart ? 'pointer' : 'grab';
-      if (typeof initialState.onPartHover === 'function') {
-        initialState.onPartHover(hit);
+    const hits = raycaster.intersectObjects(inspectableObjects, false);
+    const hitObj = hits[0]?.object || null;
+    const nextKey = hitObj?.userData?.structureKey || null;
+    if (nextKey !== hoveredKey) {
+      hoveredKey = nextKey;
+      renderer.domElement.style.cursor = hoveredKey ? 'pointer' : 'grab';
+      if (typeof initialState.onStructureHover === 'function') {
+        const info = hoveredKey ? ANATOMICAL_CARDIAC_STRUCTURES[hoveredKey] : null;
+        initialState.onStructureHover(info ? { key: hoveredKey, ...info } : null);
       }
     }
   };
@@ -643,23 +847,26 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
   const onClick = (ev) => {
     updatePointer(ev);
     raycaster.setFromCamera(mouse, camera);
-    const hits = raycaster.intersectObjects(pickTargets, false).filter((h) => h.object.visible && h.object.parent?.visible !== false);
-    if (hits.length > 0 && typeof initialState.onPartSelect === 'function') {
-      initialState.onPartSelect(hits[0].object.userData);
+    const hits = raycaster.intersectObjects(inspectableObjects, false);
+    if (hits.length > 0) {
+      const key = hits[0].object.userData.structureKey;
+      const info = ANATOMICAL_CARDIAC_STRUCTURES[key];
+      if (typeof initialState.onStructureSelect === 'function' && info) {
+        initialState.onStructureSelect({ key, ...info });
+      }
     }
   };
 
   renderer.domElement.addEventListener('pointermove', onPointerMove);
   renderer.domElement.addEventListener('click', onClick);
 
-  const onContextLost = (e) => e.preventDefault();
-  renderer.domElement.addEventListener('webglcontextlost', onContextLost);
-
   let frameId = 0;
   let disposed = false;
-  let autoRotate = true;
-  let beatPhase = 0;
+  let currentBpm = initialState.bpm ?? 72;
+  let currentRhythm = initialState.rhythm ?? 'nsr';
+  let pacemakerMode = initialState.pacemakerMode ?? 'DDD';
   const clock = new THREE.Clock();
+  let cardiacCycleTime = 0;
 
   function afterDraw(cb) {
     const gl = renderer.getContext();
@@ -671,8 +878,8 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
     gl.flush();
     const poll = () => {
       if (disposed) return;
-      const stateSync = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-      if (stateSync === gl.UNSIGNALED) {
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
         frameId = window.setTimeout(poll, 6);
       } else {
         gl.deleteSync(sync);
@@ -684,189 +891,151 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
 
   function tick() {
     if (disposed) return;
-    const dt = Math.min(clock.getDelta(), 0.05);
-    const t = clock.elapsedTime;
+    const delta = Math.min(clock.getDelta(), 0.1);
 
-    if (camAnim) {
-      const k = 5.5;
-      camera.position.x = THREE.MathUtils.damp(camera.position.x, camAnim.pos[0], k, dt);
-      camera.position.y = THREE.MathUtils.damp(camera.position.y, camAnim.pos[1], k, dt);
-      camera.position.z = THREE.MathUtils.damp(camera.position.z, camAnim.pos[2], k, dt);
-      controls.target.x = THREE.MathUtils.damp(controls.target.x, camAnim.target[0], k, dt);
-      controls.target.y = THREE.MathUtils.damp(controls.target.y, camAnim.target[1], k, dt);
-      controls.target.z = THREE.MathUtils.damp(controls.target.z, camAnim.target[2], k, dt);
-      if (camera.position.distanceTo(_v3.set(...camAnim.pos)) < 0.02) {
-        camAnim = null;
-      }
-    }
+    const safeBpm = Math.max(25, Math.min(220, currentBpm));
+    const cyclePeriod = 60 / safeBpm;
+    cardiacCycleTime = (cardiacCycleTime + delta) % cyclePeriod;
+    const u = cardiacCycleTime / cyclePeriod; // Phase [0, 1)
 
-    if (autoRotate && !camAnim) {
-      heartGroup.rotation.y += dt * 0.22;
-    }
+    // Wiggers Physiologic Cardiac Cycle Mechanics:
+    // u ~ 0.10 - 0.20: Atrial systole (P-wave) -> atria contract slightly, ventricles fill
+    // u ~ 0.22 - 0.55: Ventricular systole (QRS-T) -> ventricles twist and wring down, ejecting blood
+    // u ~ 0.55 - 1.00: Diastolic relaxation and passive filling
 
-    // Advance physiological cardiac phase strictly by live BPM
-    const effectiveBpm = THREE.MathUtils.clamp(state.bpm || 72, 20, 240);
-    const beatHz = state.rhythm === 'asystole' ? 0.25 : effectiveBpm / 60;
-    const afibJitter = state.rhythm === 'afib' ? 1 + 0.25 * Math.sin(t * 7.3) : 1;
-    beatPhase = (beatPhase + dt * beatHz * afibJitter) % 1;
+    let ventricularContraction = 0;
+    let atrialContraction = 0;
+    let apexTwist = 0;
 
-    // 2-stage physiological contraction: Atrial systole (0.04..0.18), Ventricular systole Lub (0.20..0.44), Diastolic Dub recoil (0.48..0.64)
-    let atrialSqueeze = 0;
-    let ventSqueeze = 0;
-    let vesselPulse = 0;
-
-    if (state.rhythm === 'vfib') {
-      atrialSqueeze = 0.04 * Math.sin(t * 28);
-      ventSqueeze = 0.05 * Math.sin(t * 34);
-      vesselPulse = 0.01;
-    } else if (state.rhythm === 'asystole') {
-      atrialSqueeze = 0.01 * Math.sin(t * 3);
-      ventSqueeze = 0.005 * Math.sin(t * 3);
-      vesselPulse = 0;
+    if (currentRhythm === 'vfib') {
+      // Uncoordinated chaotic fibrillatory quivering (no effective stroke volume)
+      ventricularContraction = 0.04 * Math.sin(clock.getElapsedTime() * 32.0);
+      atrialContraction = 0.03 * Math.cos(clock.getElapsedTime() * 26.0);
+      apexTwist = 0.02 * Math.sin(clock.getElapsedTime() * 18.0);
+    } else if (currentRhythm === 'asystole') {
+      // Standstill
+      ventricularContraction = 0;
+      atrialContraction = 0;
+      apexTwist = 0;
     } else {
-      atrialSqueeze = Math.exp(-Math.pow((beatPhase - 0.12) / 0.055, 2));
-      const lub = Math.exp(-Math.pow((beatPhase - 0.28) / 0.065, 2));
-      const dub = 0.35 * Math.exp(-Math.pow((beatPhase - 0.49) / 0.055, 2));
-      ventSqueeze = Math.min(1, lub + dub);
-      vesselPulse = Math.exp(-Math.pow((beatPhase - 0.34) / 0.08, 2));
-    }
-
-    // Apply physical volumetric contractions (conservation-like X/Z squeeze + slight elongation/torsion)
-    const vScaleXZ = 1.0 - ventSqueeze * 0.115;
-    const vScaleY = 1.0 - ventSqueeze * 0.055;
-    ventriclePivot.scale.set(vScaleXZ, vScaleY, vScaleXZ);
-    ventriclePivot.rotation.y = ventSqueeze * 0.055;
-
-    const aScale = 1.0 - atrialSqueeze * 0.12;
-    atriaPivot.scale.set(aScale, 1.0 - atrialSqueeze * 0.06, aScale);
-
-    const outScale = 1.0 + vesselPulse * 0.065;
-    vesselOutflowGroup.scale.set(outScale, 1.0 + vesselPulse * 0.02, outScale);
-
-    // Shader excitation wave & hemodynamic color shift
-    const alertMix = state.severity === 'lethal' ? 1.0 : state.severity === 'warning' ? 0.55 : 0.0;
-    myoUniforms.uTime.value = t;
-    myoUniforms.uSystole.value = ventSqueeze;
-    myoUniforms.uAlertMix.value = alertMix;
-    myoUniforms.uExcitationY.value = THREE.MathUtils.lerp(0.62, -0.95, THREE.MathUtils.clamp((beatPhase - 0.12) / 0.35, 0, 1));
-
-    // Animate electrical impulses along SA -> AV -> Bundle Branches
-    conductionGroup.visible = state.showConduction;
-    if (state.showConduction) {
-      const saScale = 1 + atrialSqueeze * 0.9;
-      saNode.scale.setScalar(saScale);
-      avNode.scale.setScalar(1 + Math.exp(-Math.pow((beatPhase - 0.20) / 0.04, 2)) * 0.85);
-
-      const uAtria = THREE.MathUtils.clamp(beatPhase / 0.20, 0, 1);
-      condPaths[0].getPointAt(uAtria, impulseA.position);
-      impulseA.visible = beatPhase <= 0.24;
-
-      const uVent = THREE.MathUtils.clamp((beatPhase - 0.20) / 0.28, 0, 1);
-      condPaths[1].getPointAt(uVent, impulseL.position);
-      condPaths[2].getPointAt(uVent, impulseR.position);
-      const showVentImpulse = beatPhase >= 0.19 && beatPhase <= 0.52;
-      impulseL.visible = showVentImpulse;
-      impulseR.visible = showVentImpulse;
-    }
-
-    // Pacemaker lead tip electrical pacing spark
-    pacemakerGroup.visible = state.pacemakerActive;
-    if (state.pacemakerActive) {
-      const paceFlash = Math.exp(-Math.pow((beatPhase - 0.22) / 0.04, 2));
-      pmTip.scale.setScalar(0.9 + paceFlash * 1.65);
-      if (state.captureLoss || state.shockDelivered) {
-        pmTipMat.color.setHex(0xf43f5e);
-        pmLeadMat.emissive.setHex(0xf43f5e);
-      } else {
-        pmTipMat.color.setHex(0x22d3ee);
-        pmLeadMat.emissive.setHex(0x0284c7);
+      // Atrial Systole
+      if (u >= 0.08 && u <= 0.22) {
+        const at = (u - 0.08) / 0.14;
+        atrialContraction = Math.sin(at * Math.PI) * 0.14;
+      }
+      // Ventricular Systole (Powerful helical ejection)
+      if (u >= 0.22 && u <= 0.56) {
+        const vt = (u - 0.22) / 0.34;
+        ventricularContraction = Math.sin(vt * Math.PI) * 0.24;
+        apexTwist = Math.sin(vt * Math.PI) * 0.09;
       }
     }
 
-    beatLight.intensity = 1.6 + ventSqueeze * 2.4 + alertMix * 1.4;
-    beatLight.color.setHex(state.severity === 'lethal' ? 0xf43f5e : state.severity === 'warning' ? 0xf59e0b : 0xfb7185);
-    orbitRing.rotation.z = t * 0.28;
-    baseRing.rotation.z = -t * 0.22;
+    // Apply physiological deformations
+    const lvScale = 1.0 - ventricularContraction * 0.18;
+    lvMesh.scale.set(lvScale, 1.0 - ventricularContraction * 0.08, lvScale);
+    lvMesh.rotation.y = apexTwist;
 
-    if (typeof initialState.onBeatFrame === 'function') {
-      initialState.onBeatFrame(beatPhase, state);
+    const rvScale = 1.0 - ventricularContraction * 0.14;
+    rvMesh.scale.set(rvScale, 1.0 - ventricularContraction * 0.06, rvScale);
+
+    const atScale = 1.0 - atrialContraction * 0.12;
+    laMesh.scale.set(atScale, atScale, atScale);
+    raMesh.scale.set(atScale, atScale, atScale);
+
+    // Conduction wave propagation flare
+    const isAtrialDepol = u >= 0.08 && u <= 0.18;
+    const isVentDepol = u >= 0.22 && u <= 0.32;
+
+    if (saMesh) {
+      saMesh.scale.setScalar(isAtrialDepol ? 1.55 : 1.0);
+      saMesh.material.opacity = isAtrialDepol ? 1.0 : 0.65;
+    }
+    if (avMesh) {
+      avMesh.scale.setScalar(isVentDepol ? 1.55 : 1.0);
+      avMesh.material.opacity = isVentDepol ? 1.0 : 0.65;
     }
 
-    controls.update();
+    // Pacemaker pacing flare
+    if (paceGroup.visible && isVentDepol) {
+      rvTipMesh.material.emissiveIntensity = 2.4;
+      paceFocalLight.intensity = 1.8;
+    } else if (paceGroup.visible) {
+      rvTipMesh.material.emissiveIntensity = 0.85;
+      paceFocalLight.intensity = 0.1;
+    }
+
+    // Slow ambient rotation
+    heartGroup.rotation.y += delta * 0.12;
+
+    // Camera preset animation
+    if (camAnim) {
+      camAnim.t += delta / camAnim.duration;
+      const tNorm = Math.min(1, camAnim.t);
+      const ease = 0.5 - 0.5 * Math.cos(Math.PI * tNorm);
+      camera.position.lerpVectors(camAnim.fromPos, camAnim.toPos, ease);
+      controls.target.lerpVectors(camAnim.fromTarget, camAnim.toTarget, ease);
+      controls.update();
+      if (tNorm >= 1) camAnim = null;
+    } else {
+      controls.update();
+    }
+
     renderer.render(scene, camera);
 
-    if (isSoftwareGl) {
-      afterDraw(tick);
-    } else {
-      frameId = requestAnimationFrame(tick);
-    }
+    if (isSoftwareGl) afterDraw(tick);
+    else frameId = requestAnimationFrame(tick);
   }
 
-  tick();
+  frameId = requestAnimationFrame(tick);
 
   const onResize = () => {
-    if (disposed || !containerEl.isConnected) return;
+    if (disposed || !containerEl) return;
     const w = Math.max(280, containerEl.clientWidth || 560);
-    const h = Math.max(260, containerEl.clientHeight || 410);
+    const h = Math.max(260, containerEl.clientHeight || 420);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
   };
-  const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+
+  const resizeObserver = window.ResizeObserver ? new ResizeObserver(onResize) : null;
   resizeObserver?.observe(containerEl);
   window.addEventListener('resize', onResize);
 
   return {
-    setTelemetry(next = {}) {
-      if (next.bpm != null && Number.isFinite(Number(next.bpm))) {
-        state.bpm = THREE.MathUtils.clamp(Number(next.bpm), 20, 240);
-      }
-      if (next.rhythm !== undefined) {
-        state.rhythm = String(next.rhythm || 'nsr').toLowerCase();
-      }
-      if (next.severity !== undefined) {
-        state.severity = String(next.severity || 'nominal').toLowerCase();
-      }
-      if (next.pacemakerActive !== undefined) {
-        state.pacemakerActive = Boolean(next.pacemakerActive);
-      }
-      if (next.pacemakerMode !== undefined) state.pacemakerMode = next.pacemakerMode;
-      if (next.pacingPct !== undefined) state.pacingPct = next.pacingPct;
-      if (next.leadImpedanceOhm !== undefined) state.leadImpedanceOhm = next.leadImpedanceOhm;
-      if (next.shockDelivered !== undefined) state.shockDelivered = Boolean(next.shockDelivered);
-      if (next.captureLoss !== undefined) state.captureLoss = Boolean(next.captureLoss);
+    setBpm(bpm) {
+      currentBpm = Number(bpm) || 72;
     },
-    setViewPreset(presetName) {
-      const preset = HEART_CAMERA_PRESETS[presetName] || HEART_CAMERA_PRESETS.anterior;
-      camAnim = { pos: [...preset.pos], target: [...preset.target] };
-      if (presetName !== 'anterior') autoRotate = false;
+    setRhythm(rhythm) {
+      currentRhythm = String(rhythm || 'nsr').toLowerCase();
     },
-    zoom(factor) {
-      _v3.copy(camera.position).sub(controls.target).multiplyScalar(factor);
-      const len = THREE.MathUtils.clamp(_v3.length(), controls.minDistance, controls.maxDistance);
-      _v3.normalize().multiplyScalar(len).add(controls.target);
-      camAnim = { pos: [_v3.x, _v3.y, _v3.z], target: [controls.target.x, controls.target.y, controls.target.z] };
-    },
-    resetView() {
-      autoRotate = true;
-      heartGroup.rotation.set(0, 0, 0);
-      camAnim = { pos: [...HEART_CAMERA_PRESETS.anterior.pos], target: [...HEART_CAMERA_PRESETS.anterior.target] };
-    },
-    setWireframe(enabled) {
-      state.wireframe = Boolean(enabled);
-      wireMat.opacity = state.wireframe ? 0.36 : 0.08;
-      myocardiumMat.opacity = state.wireframe ? 0.42 : 0.94;
-      atriumMat.opacity = state.wireframe ? 0.42 : 0.92;
+    setPacemakerActive(active, mode = 'DDD') {
+      paceGroup.visible = Boolean(active);
+      pacemakerMode = mode;
     },
     setConductionVisible(visible) {
-      state.showConduction = Boolean(visible);
+      conductionGroup.visible = visible;
     },
-    setPacemakerVisible(visible) {
-      state.pacemakerActive = Boolean(visible);
+    setCoronariesVisible(visible) {
+      coronariesGroup.visible = visible;
     },
-    setHoloGridVisible(visible) {
-      state.showHoloGrid = Boolean(visible);
-      holoGroup.visible = state.showHoloGrid;
+    setViewPreset(presetKey) {
+      const p = HEART_CAMERA_PRESETS[presetKey] || HEART_CAMERA_PRESETS.anterior;
+      camAnim = {
+        fromPos: camera.position.clone(),
+        toPos: new THREE.Vector3(...p.pos),
+        fromTarget: controls.target.clone(),
+        toTarget: new THREE.Vector3(...p.target),
+        t: 0,
+        duration: 0.85,
+      };
+    },
+    resetView() {
+      this.setViewPreset('anterior');
+    },
+    zoom(factor) {
+      camera.position.sub(controls.target).multiplyScalar(factor).add(controls.target);
+      controls.update();
     },
     destroy() {
       disposed = true;
@@ -876,49 +1045,25 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
       window.removeEventListener('resize', onResize);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('click', onClick);
-      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
-
-      lvGeo.dispose();
-      rvGeo.dispose();
-      laGeo.dispose();
-      raGeo.dispose();
-      aortaGeo.dispose();
-      branchGeos.forEach((g) => g.dispose());
-      pulmMainGeo.dispose();
-      pulmRightGeo.dispose();
-      svcGeo.dispose();
-      ivcGeo.dispose();
-      coronaryGeos.forEach((g) => g.dispose());
-      condPathGeos.forEach((g) => g.dispose());
-      condNodeGeo.dispose();
-      pulseDotGeo.dispose();
-      pmCanGeo.dispose();
-      pmHeaderGeo.dispose();
-      pmLeadGeo.dispose();
-      pmTipGeo.dispose();
-      orbitRingGeo.dispose();
-      baseRingGeo.dispose();
-
+      lvMesh.geometry.dispose();
+      rvMesh.geometry.dispose();
+      laMesh.geometry.dispose();
+      raMesh.geometry.dispose();
+      canGeo.dispose();
+      headerGeo.dispose();
+      holoRingGeo.dispose();
+      saMesh.geometry.dispose();
+      avMesh.geometry.dispose();
       myoTex.dispose();
       envTex.dispose();
-      myocardiumMat.dispose();
+      myoMat.dispose();
       atriumMat.dispose();
-      aortaMat.dispose();
-      venousMat.dispose();
-      wireMat.dispose();
-      coronaryMat.dispose();
-      condPathMat.dispose();
-      saMat.dispose();
-      avMat.dispose();
-      hisMat.dispose();
-      pmCanMat.dispose();
-      pmHeaderMat.dispose();
-      pmLeadMat.dispose();
-      pmTipMat.dispose();
-      orbitRingMat.dispose();
-      baseRingMat.dispose();
-
+      canMat.dispose();
+      headerMat.dispose();
+      leadMat.dispose();
+      tipMat.dispose();
+      holoRingMat.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     },
@@ -926,59 +1071,65 @@ export function createHeartVisualizer(containerEl, initialState = {}) {
 }
 
 /**
- * Renders a crisp synchronized P-QRS-T ECG strip on a 2D canvas synced with live BPM & beatPhase.
+ * Draws synchronized live Lead II ECG telemetry strip
  */
-export function drawLiveEcgStrip(canvas, beatPhase, bpm = 72, rhythm = 'nsr', severity = 'nominal') {
-  if (!canvas || !canvas.isConnected) return;
-  const w = Math.max(220, canvas.clientWidth || 320);
-  const h = 58;
+export function drawLiveEcgStrip(canvas, bpm = 72, rhythm = 'nsr', severity = 'nominal') {
+  if (!canvas) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    canvas.style.height = `${h}px`;
-  }
+  const w = canvas.clientWidth || 380;
+  const h = 72;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
   const ctx = canvas.getContext('2d');
-  ctx.save();
   ctx.scale(dpr, dpr);
 
-  ctx.fillStyle = '#050a12';
+  ctx.fillStyle = '#050a14';
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle ECG grid
-  ctx.strokeStyle = 'rgba(34, 211, 238, 0.09)';
+  // Clinical ECG 1mm grid
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
   ctx.lineWidth = 1;
-  for (let gx = 0; gx < w; gx += 18) {
+  for (let x = 0; x < w; x += 12) {
     ctx.beginPath();
-    ctx.moveTo(gx, 0);
-    ctx.lineTo(gx, h);
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
     ctx.stroke();
   }
-  ctx.beginPath();
-  ctx.moveTo(0, h * 0.62);
-  ctx.lineTo(w, h * 0.62);
-  ctx.stroke();
+  for (let y = 0; y < h; y += 12) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
 
-  const strokeColor = severity === 'lethal' ? '#f43f5e' : severity === 'warning' ? '#fbbf24' : '#10b981';
+  // Draw ECG waveform trace
+  const safeBpm = Math.max(25, Math.min(220, bpm));
+  const beatsInWindow = (w / 120) * (safeBpm / 60);
+  const cy = h / 2 + 4;
+  const amp = 24;
+
+  const strokeColor =
+    severity === 'lethal'
+      ? '#f43f5e'
+      : severity === 'warning'
+        ? '#f59e0b'
+        : '#10b981';
+
   ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 1.9;
+  ctx.lineWidth = 2;
   ctx.beginPath();
-
-  const cyclesAcross = THREE.MathUtils.clamp(bpm / 36, 1.4, 4.5);
-  const baseLineY = h * 0.64;
-  const amp = h * 0.42;
 
   for (let px = 0; px < w; px++) {
-    const u = ((px / w) * cyclesAcross - beatPhase + 4) % 1;
-    const val = evaluateEcgCycle(u, rhythm);
-    const py = baseLineY - val * amp;
+    const u = ((px / w) * beatsInWindow) % 1;
+    const v = evaluateEcgCycle(u, rhythm);
+    const py = cy - v * amp;
     if (px === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
   }
   ctx.stroke();
 
+  // ECG telemetry badge
   ctx.fillStyle = '#94a3b8';
   ctx.font = '600 10px "JetBrains Mono", monospace';
-  ctx.fillText(`LEAD II · ${Math.round(bpm)} BPM · ${String(rhythm || 'NSR').toUpperCase()}`, 8, 13);
-  ctx.restore();
+  ctx.fillText(`Lead II · ${safeBpm} BPM · ${String(rhythm).toUpperCase()} · 25 mm/s`, 8, 14);
 }

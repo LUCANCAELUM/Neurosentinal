@@ -37,6 +37,7 @@ import {
 } from './devices.js';
 import { createBrainVisualizer, drawMultiPlanarSlices } from './brain3d.js';
 import { createHeartVisualizer, drawLiveEcgStrip } from './heart3d.js';
+import { buildAdherenceAnalyticsCard } from './adherence_chart.js';
 import { exportNeurologistPdf } from './pdf_report.js';
 import {
   createInteractiveEegWaveform,
@@ -111,6 +112,8 @@ let bleErrorCode = null;
 let bleFilterMedicalOnly = false;
 let serialLabel = null;
 let lanWsStatus = 'disconnected';
+let connectModalOpen = false;
+let selectedConnectTransport = 'bluetooth';
 let autoSosEnabled = true;
 const lastAutoSosByDevice = new Map();
 let cloudContacts = [];
@@ -120,10 +123,14 @@ let brainFocusMode = 'auto'; // 'auto' | 'baseline' | 'temporal' | 'frontal'
 let brainWireframe = false;
 let brainElectrodes = true;
 let brainHoloGrid = true;
+let brainLobeMode = true;
+let brainDeepAnatomy = false;
+let brainArteries = true;
 let heartPreviewBpm = 72;
 let heartPreviewRhythm = 'nsr';
 let heartShowPacemaker = true;
 let heartShowConduction = true;
+let heartShowCoronaries = true;
 let heartWireframe = false;
 let heartHoloGrid = true;
 let lastDueCount = 0;
@@ -262,7 +269,7 @@ function makeId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-// Inline two-step confirm button (avoids blocked window.confirm inside iframes)
+// Inline two-step confirm button (avoids modal dialogs inside iframes)
 function confirmActionButton(label, confirmLabel, cls, onConfirm) {
   let armed = false;
   let timer = null;
@@ -1814,6 +1821,36 @@ function buildBrainObservatoryCard({ title, spanClass = 'span-8', riskLevel = 0.
   const sliceRail = h('div', { class: 'brain-slice-rail' }, sagCanvas, corCanvas, axiCanvas);
   const probeHud = h('div', { class: 'brain-probe-hud' }, probeBadge, eegSummaryBadge);
 
+  const lobeBtn = h('button', {
+    type: 'button',
+    class: 'brain-dock-btn' + (brainLobeMode ? ' active' : ''),
+    onclick: () => {
+      brainLobeMode = !brainLobeMode;
+      lobeBtn.classList.toggle('active', brainLobeMode);
+      viewer?.setLobeMode(brainLobeMode);
+    },
+  }, 'Lobar Map');
+
+  const deepBtn = h('button', {
+    type: 'button',
+    class: 'brain-dock-btn' + (brainDeepAnatomy ? ' active' : ''),
+    onclick: () => {
+      brainDeepAnatomy = !brainDeepAnatomy;
+      deepBtn.classList.toggle('active', brainDeepAnatomy);
+      viewer?.setDeepStructuresVisible(brainDeepAnatomy);
+    },
+  }, 'Deep Anatomy');
+
+  const arteryBtn = h('button', {
+    type: 'button',
+    class: 'brain-dock-btn' + (brainArteries ? ' active' : ''),
+    onclick: () => {
+      brainArteries = !brainArteries;
+      arteryBtn.classList.toggle('active', brainArteries);
+      viewer?.setArteriesVisible(brainArteries);
+    },
+  }, 'Arteries');
+
   const wireBtn = h('button', {
     type: 'button',
     class: 'brain-dock-btn' + (brainWireframe ? ' active' : ''),
@@ -1860,6 +1897,9 @@ function buildBrainObservatoryCard({ title, spanClass = 'span-8', riskLevel = 0.
         onclick: () => applyFocus(m),
       }, lbl),
     ),
+    lobeBtn,
+    deepBtn,
+    arteryBtn,
     wireBtn,
     elecBtn,
     holoBtn,
@@ -1871,6 +1911,7 @@ function buildBrainObservatoryCard({ title, spanClass = 'span-8', riskLevel = 0.
     if (!stage.isConnected) return;
     viewer = createBrainVisualizer(stage, {
       riskLevel,
+      anatomicalLobes: brainLobeMode,
       wireframe: brainWireframe,
       onElectrodeHover: (el) => {
         if (!el) {
@@ -1879,18 +1920,21 @@ function buildBrainObservatoryCard({ title, spanClass = 'span-8', riskLevel = 0.
         }
         const m = el.metric;
         probeText.textContent = m
-          ? `${el.id} (${el.lobe}) · Slow ${m.slowing_ratio ?? '–'} · ${m.transients_per_min ?? 0} tr/m`
-          : `${el.id} · ${el.lobe}`;
+          ? `${el.id} (${el.lobe} · ${el.brodmann || ''}) — ${el.function || ''} · Slow ${m.slowing_ratio ?? '–'}`
+          : `${el.id} (${el.lobe} · ${el.brodmann || ''}) — ${el.function || ''}`;
       },
       onElectrodeSelect: (el) => {
         const m = el.metric;
         probeText.textContent = m
-          ? `${el.id} Focused (${el.lobe}) · Alpha ${m.relative_band_power?.alpha ?? '–'} · ${m.screening_flags?.join(', ') || 'Normal'}`
-          : `${el.id} Focused · ${el.lobe}`;
+          ? `${el.id} Focused (${el.lobe} · ${el.brodmann || ''}) — ${el.function || ''} · ${m.screening_flags?.join(', ') || 'Normal'}`
+          : `${el.id} Focused (${el.lobe} · ${el.brodmann || ''}) — ${el.function || ''}`;
         drawMultiPlanarSlices({ sag: sagCanvas, cor: corCanvas, axi: axiCanvas }, el.pos, riskLevel);
       },
     });
     if (channels.length) viewer.setChannels(channels);
+    viewer.setLobeMode(brainLobeMode);
+    viewer.setDeepStructuresVisible(brainDeepAnatomy);
+    viewer.setArteriesVisible(brainArteries);
     viewer.setElectrodesVisible(brainElectrodes);
     viewer.setHoloGridVisible(brainHoloGrid);
     applyFocus(brainFocusMode);
@@ -2968,6 +3012,393 @@ async function forwardHardwareTelemetry(payload, skipAutoAlert = false) {
   return pkt;
 }
 
+/* ---------- Connect Monitoring Device Modal & Transport Selector ---------- */
+function renderConnectDeviceModal({ onClose }) {
+  const hw = hardwareSupport();
+  const bleBlockedByIframe = !hw.bluetoothPolicyAllowed || bleErrorCode === 'BLE_IFRAME_BLOCKED';
+
+  const transportTabs = [
+    { id: 'bluetooth', title: 'Bluetooth (BLE)', icon: 'ᛒ', badge: isBleConnected() ? 'Connected' : 'Wireless' },
+    { id: 'wifi', title: 'Wi-Fi / LAN', icon: '🛜', badge: isLanWsConnected() ? 'Connected' : 'Stream' },
+    { id: 'radio', title: 'USB Radio Gateway', icon: '📻', badge: isSerialConnected() ? 'Connected' : 'LoRa/RF/SIM' },
+    { id: 'sim', title: 'SIM Cellular Data', icon: '📶', badge: 'LTE-M/NB-IoT' },
+    { id: 'internet', title: 'Cloud & LoRaWAN', icon: '☁️', badge: 'Webhook' },
+  ];
+
+  let currentSubView;
+  if (selectedConnectTransport === 'bluetooth') {
+    currentSubView = h('div', { class: 'connect-panel' },
+      h('div', { class: 'spread' },
+        h('strong', { style: 'font-size:0.95rem' }, 'Bluetooth Low Energy (BLE GATT & UART)'),
+        h('span', { class: 'mono meta-line' }, isBleConnected() ? `Connected: ${bleLabel}` : bleBlockedByIframe ? 'Blocked in preview iframe' : 'Disconnected'),
+      ),
+      h('p', { class: 'muted', style: 'font-size:0.84rem;margin:0' },
+        bleBlockedByIframe
+          ? 'Embedded preview iframe blocks hardware Web Bluetooth. Open in a full browser tab to pair watches, pacemakers, or EEG bands directly.'
+          : hw.bluetooth
+            ? 'Scans nearby BLE watches, Heart Rate straps (0x180D), SpO2 (0x1822), Thermometers (0x1809), Battery (0x180F), Nordic UART, and custom GATT wearables.'
+            : 'Web Bluetooth is unavailable in this browser (use Google Chrome or Microsoft Edge over HTTPS/localhost).',
+      ),
+      !isBleConnected()
+        ? [
+            h('label', { class: 'choice', style: 'margin:4px 0 6px;padding:6px 10px' },
+              h('input', {
+                type: 'checkbox',
+                checked: bleFilterMedicalOnly,
+                onchange: (e) => { bleFilterMedicalOnly = e.target.checked; },
+              }),
+              h('span', { style: 'font-size:0.82rem' }, 'Filter medical GATT services only (uncheck to show all BLE devices)'),
+            ),
+            h('div', { class: 'row', style: 'gap:8px' },
+              h('button', {
+                type: 'button',
+                class: 'primary',
+                onclick: async (ev) => {
+                  const btn = ev.currentTarget;
+                  const prevText = btn.textContent;
+                  btn.disabled = true;
+                  btn.textContent = 'Scanning BLE…';
+                  bleErrorMsg = null;
+                  bleErrorCode = null;
+                  try {
+                    const res = await connectBleWearable(
+                      (pkt) => forwardHardwareTelemetry(pkt),
+                      () => {
+                        bleLabel = null;
+                        bleAttachedServices = [];
+                        toast('Bluetooth device disconnected.');
+                        render();
+                      },
+                      { filterMedicalOnly: bleFilterMedicalOnly },
+                    );
+                    bleLabel = res.name;
+                    bleAttachedServices = res.services || [];
+                    toast(`Connected via Bluetooth: ${res.name}`);
+                    render();
+                  } catch (err) {
+                    bleErrorMsg = err?.message || 'Bluetooth connection failed.';
+                    bleErrorCode = err?.code || null;
+                    toast(bleErrorMsg);
+                    render();
+                  } finally {
+                    if (btn.isConnected) {
+                      btn.disabled = false;
+                      btn.textContent = prevText;
+                    }
+                  }
+                },
+              }, 'Scan & connect Bluetooth device'),
+              (bleBlockedByIframe || hw.inIframe) &&
+                h('a', {
+                  href: window.location.href,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  class: 'pill',
+                  style: 'text-decoration:none;display:inline-flex;align-items:center;padding:8px 12px;font-size:0.84rem',
+                }, 'Open Full Tab for BLE ↗'),
+            ),
+            bleErrorMsg &&
+              h('div', { class: 'alert-banner', style: 'margin-top:6px;font-size:0.82rem;padding:8px 10px' }, bleErrorMsg),
+          ]
+        : h('div', { class: 'row' },
+            h('button', {
+              type: 'button',
+              onclick: () => {
+                disconnectBleWearable();
+                bleLabel = null;
+                bleAttachedServices = [];
+                toast('Bluetooth wearable disconnected.');
+                render();
+              },
+            }, 'Disconnect Bluetooth'),
+          ),
+    );
+  } else if (selectedConnectTransport === 'wifi') {
+    let wsInputVal = 'ws://192.168.4.1/ws';
+    const wsInput = h('input', {
+      type: 'text',
+      value: wsInputVal,
+      placeholder: 'ws://192.168.4.1/ws',
+      oninput: (e) => { wsInputVal = e.target.value; },
+    });
+    currentSubView = h('div', { class: 'connect-panel' },
+      h('div', { class: 'spread' },
+        h('strong', { style: 'font-size:0.95rem' }, 'Wi-Fi / LAN WebSocket Telemetry Stream'),
+        h('span', { class: 'mono meta-line' }, isLanWsConnected() ? 'WebSocket Open' : `Status: ${lanWsStatus.toUpperCase()}`),
+      ),
+      h('p', { class: 'muted', style: 'font-size:0.84rem;margin:0' },
+        'Connect directly to ESP32 / Arduino / Raspberry Pi Wi-Fi access points or local network WebSocket broadcasters streaming JSON or key-value vitals frames.',
+      ),
+      h('label', {}, 'WebSocket Stream URL (ws:// or wss://)', wsInput),
+      h('div', { class: 'row', style: 'gap:6px' },
+        [['ws://192.168.4.1/ws', 'ESP32 AP'], ['ws://127.0.0.1:8080/ws', 'Local Bridge'], ['wss://echo.websocket.events', 'Test Server']].map(([url, lbl]) =>
+          h('button', {
+            type: 'button',
+            class: 'icon-btn',
+            style: 'font-size:0.78rem',
+            onclick: () => { wsInput.value = url; wsInputVal = url; },
+          }, lbl),
+        ),
+      ),
+      h('div', { class: 'row', style: 'margin-top:6px' },
+        !isLanWsConnected()
+          ? h('button', {
+              type: 'button',
+              class: 'primary',
+              onclick: () => {
+                try {
+                  connectLanWebSocket(
+                    wsInput.value || wsInputVal,
+                    (pkt) => forwardHardwareTelemetry(pkt),
+                    (st) => {
+                      lanWsStatus = st;
+                      render();
+                    },
+                  );
+                  toast('Connecting to Wi-Fi stream…');
+                  render();
+                } catch (err) {
+                  toast(err?.message || 'Could not open WebSocket.');
+                }
+              },
+            }, 'Connect Wi-Fi Stream')
+          : h('button', {
+              type: 'button',
+              onclick: () => {
+                disconnectLanWebSocket();
+                lanWsStatus = 'disconnected';
+                toast('Wi-Fi stream disconnected.');
+                render();
+              },
+            }, 'Disconnect Wi-Fi Stream'),
+      ),
+    );
+  } else if (selectedConnectTransport === 'radio') {
+    let serialKind = 'lora';
+    let serialBaud = '115200';
+    currentSubView = h('div', { class: 'connect-panel' },
+      h('div', { class: 'spread' },
+        h('strong', { style: 'font-size:0.95rem' }, 'USB Serial Radio Gateway (LoRa / RF / SIM Modem)'),
+        h('span', { class: 'mono meta-line' }, isSerialConnected() ? `Connected (${serialLabel})` : 'Disconnected'),
+      ),
+      h('p', { class: 'muted', style: 'font-size:0.84rem;margin:0' },
+        hw.serial
+          ? 'Plug in a USB LoRa gateway (433/868/915 MHz), sub-GHz RF receiver dongle, or USB cellular modem (SIM7000/Quectel AT).'
+          : 'Web Serial is unavailable in this browser/iframe context (requires Chrome/Edge over HTTPS/localhost). Use the HTTP webhooks below.',
+      ),
+      !isSerialConnected()
+        ? [
+            h('div', { class: 'row', style: 'gap:8px' },
+              h('select', { class: 'auto', onchange: (e) => { serialKind = e.target.value; } },
+                [
+                  ['lora', 'LoRa (433 / 868 / 915 MHz)'],
+                  ['radio', 'Sub-GHz RF Wave (OOK / FSK)'],
+                  ['sim', 'SIM Cellular Modem (AT Commands)'],
+                ].map(([v, t]) => h('option', { value: v }, t)),
+              ),
+              h('select', { class: 'auto', onchange: (e) => { serialBaud = e.target.value; } },
+                ['115200', '9600', '57600'].map((b) => h('option', { value: b }, `${b} baud`)),
+              ),
+            ),
+            h('div', { class: 'row', style: 'margin-top:6px' },
+              h('button', {
+                type: 'button',
+                class: 'primary',
+                disabled: !hw.serial,
+                onclick: async () => {
+                  try {
+                    const res = await connectSerialRadioGateway(
+                      serialBaud,
+                      serialKind,
+                      (pkt) => forwardHardwareTelemetry(pkt),
+                      () => {
+                        serialLabel = null;
+                        toast('USB radio gateway disconnected.');
+                        render();
+                      },
+                    );
+                    serialLabel = `${serialKind.toUpperCase()} @ ${res.baudRate}`;
+                    toast(`USB radio gateway connected (${serialLabel})`);
+                    render();
+                  } catch (err) {
+                    toast(err?.message || 'USB serial connection failed.');
+                  }
+                },
+              }, 'Connect USB Radio Gateway'),
+            ),
+          ]
+        : h('div', { class: 'row' },
+            h('button', {
+              type: 'button',
+              onclick: async () => {
+                await disconnectSerialGateway();
+                serialLabel = null;
+                render();
+              },
+            }, 'Disconnect USB Gateway'),
+          ),
+    );
+  } else if (selectedConnectTransport === 'sim') {
+    currentSubView = h('div', { class: 'connect-panel' },
+      h('div', { class: 'spread' },
+        h('strong', { style: 'font-size:0.95rem' }, 'SIM Cellular Data (LTE-M / NB-IoT / 4G / 5G)'),
+        h('span', { class: 'mono meta-line' }, 'Autonomous Mobile Uplink'),
+      ),
+      h('p', { class: 'muted', style: 'font-size:0.84rem;margin:0' },
+        'Connect standalone cellular GPS & vital trackers using SIM data. The device transmits HTTP POST requests directly to NeuroSentinel over mobile networks.',
+      ),
+      h('div', { class: 'row', style: 'margin-top:6px' },
+        h('button', {
+          type: 'button',
+          class: 'primary',
+          onclick: () => {
+            onClose();
+            const regCard = document.getElementById('register-device-card');
+            if (regCard) regCard.scrollIntoView({ behavior: 'smooth' });
+          },
+        }, 'Register SIM Device & Get Webhook Credentials'),
+      ),
+    );
+  } else {
+    // 'internet' / LoRaWAN cloud
+    currentSubView = h('div', { class: 'connect-panel' },
+      h('div', { class: 'spread' },
+        h('strong', { style: 'font-size:0.95rem' }, 'Cloud Webhook & LoRaWAN Gateway (TTN / ChirpStack)'),
+        h('span', { class: 'mono meta-line' }, 'HTTP REST Ingest'),
+      ),
+      h('p', { class: 'muted', style: 'font-size:0.84rem;margin:0' },
+        'Send JSON or comma-separated telemetry frames via HTTP POST to /api/v1/devices/telemetry with header X-NS: 1.',
+      ),
+      h('pre', { class: 'mono', style: 'font-size:0.75rem;padding:8px;background:var(--surface);border-radius:8px;overflow-x:auto' },
+        `POST /api/v1/devices/telemetry\nHeader: Content-Type: application/json\nHeader: X-NS: 1\nBody: {"heartRateBpm": 72, "spo2Pct": 98, "transport": "lora"}`,
+      ),
+    );
+  }
+
+  return h(
+    'div',
+    {
+      class: 'modal-backdrop',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': 'Connect Monitoring Device',
+      onclick: (e) => {
+        if (e.target === e.currentTarget) onClose();
+      },
+    },
+    h(
+      'div',
+      { class: 'modal-dialog' },
+      h(
+        'div',
+        { class: 'modal-header' },
+        h('div', {},
+          h('h2', { style: 'margin:0;font-size:1.1rem;font-weight:700' }, 'Connect Monitoring Device'),
+          h('div', { class: 'meta-line muted' }, 'Select how to connect your sensor, wearable, or gateway:'),
+        ),
+        h('button', {
+          type: 'button',
+          class: 'icon-btn',
+          'aria-label': 'Close connect device modal',
+          style: 'min-width:32px;min-height:32px;padding:0;font-size:1.1rem;line-height:1',
+          onclick: onClose,
+        }, '✕'),
+      ),
+      h(
+        'div',
+        { class: 'modal-body' },
+        h(
+          'div',
+          { class: 'transport-choice-grid' },
+          transportTabs.map((t) =>
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'transport-choice-btn' + (selectedConnectTransport === t.id ? ' active' : ''),
+                onclick: () => {
+                  selectedConnectTransport = t.id;
+                  render();
+                },
+              },
+              h('span', { class: 'transport-choice-icon' }, t.icon),
+              h('span', { class: 'transport-choice-title' }, t.title),
+              h('span', { class: 'transport-choice-badge' }, t.badge),
+            ),
+          ),
+        ),
+        currentSubView,
+        h('div', { style: 'border-top:1px solid var(--line);padding-top:12px' },
+          h('div', { style: 'font-weight:600;font-size:0.84rem;margin-bottom:6px' }, 'Quick Test & Simulator Presets:'),
+          h('div', { class: 'row', style: 'gap:6px' },
+            h('button', {
+              type: 'button',
+              class: 'sos',
+              style: 'font-size:0.78rem;padding:4px 10px;min-height:30px',
+              onclick: async () => {
+                await forwardHardwareTelemetry({
+                  device_name: 'Simulated Pacemaker',
+                  category: 'pacemaker',
+                  transport: selectedConnectTransport,
+                  heart_rate_bpm: 26,
+                  spo2_pct: 80,
+                  ecg_rhythm: 'loss_of_capture',
+                  pacemaker_mode: 'DDD',
+                  capture_loss: true,
+                  lead_impedance_ohm: 2450,
+                  shock_delivered: true,
+                  source: 'browser_hardware',
+                });
+                toast('Lethal pacemaker packet simulated & auto-SOS dispatched!');
+                render();
+              },
+            }, 'Simulate Pacemaker Lethal (26 bpm)'),
+            h('button', {
+              type: 'button',
+              class: 'sos',
+              style: 'font-size:0.78rem;padding:4px 10px;min-height:30px',
+              onclick: async () => {
+                await forwardHardwareTelemetry({
+                  device_name: 'Simulated Wearer Watch',
+                  category: 'smartwatch',
+                  transport: selectedConnectTransport,
+                  heart_rate_bpm: 118,
+                  accel_g: 4.2,
+                  fall_detected: true,
+                  posture: 'fallen',
+                  lat: -1.2921,
+                  lon: 36.8219,
+                  source: 'browser_hardware',
+                });
+                toast('Wearer collapse/fall simulated & auto-SOS dispatched!');
+                render();
+              },
+            }, 'Simulate Collapse / Fall (4.2g)'),
+            h('button', {
+              type: 'button',
+              style: 'font-size:0.78rem;padding:4px 10px;min-height:30px',
+              onclick: async () => {
+                await forwardHardwareTelemetry({
+                  device_name: 'Simulated Health Sensor',
+                  category: 'chest_patch',
+                  transport: selectedConnectTransport,
+                  heart_rate_bpm: 72,
+                  spo2_pct: 98,
+                  temp_c: 36.8,
+                  battery_pct: 95,
+                  source: 'browser_hardware',
+                });
+                toast('Nominal telemetry packet simulated.');
+                render();
+              },
+            }, 'Simulate Normal (72 bpm)'),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 /* ---------- Devices View (Universal Multi-Transport Monitoring Hub) ---------- */
 function devicesView() {
   const hw = hardwareSupport();
@@ -3042,14 +3473,29 @@ function devicesView() {
   const out = [
     card(
       h('div', { class: 'spread', style: 'width:100%' },
-        h('h2', {}, 'Universal Monitoring Device Matrix (All Transports + Cardiac & Pacemakers)'),
-        h('label', { class: 'choice', style: 'margin:0;padding:6px 10px' },
-          h('input', {
-            type: 'checkbox',
-            checked: autoSosEnabled,
-            onchange: (e) => { autoSosEnabled = e.target.checked; },
-          }),
-          h('span', {}, 'Auto-send SOS on lethal reading or collapse/fall'),
+        h('div', {},
+          h('h2', {}, 'Universal Monitoring Device Matrix (All Transports + Cardiac & Pacemakers)'),
+          h('div', { class: 'meta-line muted' }, 'Pair Bluetooth wearables, connect USB gateways, Wi-Fi streams, or register cellular SIM trackers.'),
+        ),
+        h('div', { class: 'row', style: 'align-items:center;gap:10px' },
+          h('button', {
+            type: 'button',
+            class: 'primary',
+            id: 'btn-open-connect-modal',
+            style: 'min-height:38px;padding:8px 16px;font-weight:600',
+            onclick: () => {
+              connectModalOpen = true;
+              render();
+            },
+          }, '＋ Connect Device'),
+          h('label', { class: 'choice', style: 'margin:0;padding:6px 10px' },
+            h('input', {
+              type: 'checkbox',
+              checked: autoSosEnabled,
+              onchange: (e) => { autoSosEnabled = e.target.checked; },
+            }),
+            h('span', {}, 'Auto-send SOS on lethal reading or collapse/fall'),
+          ),
         ),
       ),
       'span-12 obsidian',
@@ -3060,10 +3506,24 @@ function devicesView() {
         transports.map((tr) =>
           h(
             'div',
-            { class: 'transport-node' + (tr.live ? ' live' : '') },
-            h('div', { style: 'font-weight:600;font-size:0.88rem' },
-              h('span', { class: 'live-dot' + (tr.live ? ' on' : '') }),
-              tr.title,
+            {
+              class: 'transport-node' + (tr.live ? ' live' : ''),
+              role: 'button',
+              tabindex: '0',
+              title: `Click to connect or configure ${tr.title}`,
+              style: 'cursor:pointer',
+              onclick: () => {
+                selectedConnectTransport = tr.id;
+                connectModalOpen = true;
+                render();
+              },
+            },
+            h('div', { style: 'display:flex;align-items:center;justify-content:space-between' },
+              h('div', { style: 'font-weight:600;font-size:0.88rem' },
+                h('span', { class: 'live-dot' + (tr.live ? ' on' : '') }),
+                tr.title,
+              ),
+              h('span', { style: 'font-size:0.75rem;color:var(--accent-solid);font-weight:600' }, tr.live ? 'Active' : 'Connect ↗'),
             ),
             h('div', { class: 'meta-line mono' }, tr.detail),
           ),
@@ -4625,6 +5085,13 @@ function render() {
           render();
         },
       }),
+    connectModalOpen &&
+      renderConnectDeviceModal({
+        onClose: () => {
+          connectModalOpen = false;
+          render();
+        },
+      }),
   );
 
   for (const el of $app.querySelectorAll('form input:not([type=file]):not([type=checkbox]):not([type=radio]), form textarea, form select')) {
@@ -4803,8 +5270,13 @@ startWearableStream();
 boot();
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && alertsDrawerOpen) {
-    alertsDrawerOpen = false;
-    render();
+  if (e.key === 'Escape') {
+    if (connectModalOpen) {
+      connectModalOpen = false;
+      render();
+    } else if (alertsDrawerOpen) {
+      alertsDrawerOpen = false;
+      render();
+    }
   }
 });
