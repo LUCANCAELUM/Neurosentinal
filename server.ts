@@ -635,6 +635,7 @@ app.use('/api', (_req, _res, next) => {
   next(new HttpError(404, 'Not found.'));
 });
 
+app.use('/vendor/three', express.static(path.join(process.cwd(), 'node_modules', 'three')));
 app.use(express.static(WEB_DIR));
 
 app.get('/', (_req, res) => {

@@ -1,19 +1,30 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#111312">
+<meta name="theme-color" content="#070c14">
 <title>NeuroSentinel</title>
 <meta name="description" content="Seizure diary and care-sharing web app. Records seizures, auras, sleep, medications, safety plans, patterns, and EEG CSV summaries.">
 <meta property="og:title" content="NeuroSentinel">
 <meta property="og:description" content="Seizure diary and care-sharing web app. Records seizures, auras, sleep, medications, safety plans, patterns, and EEG CSV summaries.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script type="importmap">
+{
+  "imports": {
+    "three": "/vendor/three/build/three.module.js",
+    "three/addons/": "/vendor/three/examples/jsm/"
+  }
+}
+</script>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<div id="app"><p class="pad">Loading…</p></div>
+<div id="app"><p class="pad">Loading NeuroSentinel…</p></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <noscript>NeuroSentinel needs JavaScript. In an emergency, call your local emergency number.</noscript>
 <script src="/app.js" type="module"></script>

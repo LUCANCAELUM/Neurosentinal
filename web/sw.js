@@ -1,6 +1,6 @@
 // Caches the app shell only. API responses and Firebase CDN calls are never cached here.
-const CACHE = 'ns-shell-v4';
-const SHELL = ['/', '/app.js', '/firebase.js', '/analysis.js', '/ml.js', '/devices.js', '/style.css', '/manifest.webmanifest', '/icon.svg'];
+const CACHE = 'ns-shell-v5';
+const SHELL = ['/', '/app.js', '/brain3d.js', '/charts.js', '/firebase.js', '/analysis.js', '/ml.js', '/devices.js', '/style.css', '/manifest.webmanifest', '/icon.svg'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))));
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
